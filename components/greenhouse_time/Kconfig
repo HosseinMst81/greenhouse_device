@@ -1,0 +1,16 @@
+menu "Greenhouse Time Configuration"
+
+    config GREENHOUSE_TIME_SNTP_SERVER
+        string "SNTP server"
+        default "pool.ntp.org"
+        help
+            Hostname used to synchronize the device clock before telemetry.
+
+    config GREENHOUSE_TIME_SYNC_TIMEOUT_MS
+        int "SNTP synchronization timeout (milliseconds)"
+        range 1000 120000
+        default 30000
+        help
+            Maximum time to wait for a valid SNTP time update.
+
+endmenu

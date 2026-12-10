@@ -1,0 +1,141 @@
+#include "greenhouse_time.h"
+
+#include <time.h>
+
+#include "esp_log.h"
+#include "esp_netif_sntp.h"
+#include "freertos/FreeRTOS.h"
+#include "lwip/inet.h"
+#include "lwip/netdb.h"
+#include "lwip/sockets.h"
+
+#define GREENHOUSE_TIME_MIN_VALID_EPOCH 1577836800 /* 2020-01-01T00:00:00Z */
+#define GREENHOUSE_TIME_MAX_RESOLVED_ADDRESSES 4
+
+static const char *TAG = "GREENHOUSE_TIME";
+
+static esp_err_t diagnose_dns(const char *hostname)
+{
+    const struct addrinfo hints = {
+        .ai_family = AF_INET,
+        .ai_socktype = SOCK_DGRAM,
+    };
+    struct addrinfo *addresses = NULL;
+
+    ESP_LOGI(TAG, "Resolving configured SNTP hostname: %s", hostname);
+    const int dns_error = getaddrinfo(hostname, NULL, &hints, &addresses);
+    if (dns_error != 0 || addresses == NULL) {
+        ESP_LOGE(TAG, "DNS resolution failed for %s (getaddrinfo error: %d)",
+                 hostname, dns_error);
+        if (addresses != NULL) {
+            freeaddrinfo(addresses);
+        }
+        return ESP_ERR_NOT_FOUND;
+    }
+
+    unsigned int address_count = 0;
+    for (const struct addrinfo *entry = addresses;
+         entry != NULL && address_count < GREENHOUSE_TIME_MAX_RESOLVED_ADDRESSES;
+         entry = entry->ai_next) {
+        if (entry->ai_family == AF_INET && entry->ai_addr != NULL) {
+            const struct sockaddr_in *ipv4 = (const struct sockaddr_in *)entry->ai_addr;
+            char address_text[INET_ADDRSTRLEN] = {0};
+            if (inet_ntop(AF_INET, &ipv4->sin_addr, address_text,
+                          sizeof(address_text)) != NULL) {
+                ESP_LOGI(TAG, "SNTP DNS result %u: %s", address_count + 1, address_text);
+                ++address_count;
+            }
+        }
+    }
+    freeaddrinfo(addresses);
+
+    if (address_count == 0) {
+        ESP_LOGE(TAG, "DNS returned no usable IPv4 address for %s", hostname);
+        return ESP_ERR_NOT_FOUND;
+    }
+
+    ESP_LOGI(TAG, "DNS resolution succeeded (%u IPv4 address(es))", address_count);
+    return ESP_OK;
+}
+
+static void log_clock_time(void)
+{
+    const time_t current_time = time(NULL);
+    struct tm utc_time;
+    if (current_time >= GREENHOUSE_TIME_MIN_VALID_EPOCH &&
+        gmtime_r(&current_time, &utc_time) != NULL) {
+        ESP_LOGI(TAG, "System UTC clock: %04d-%02d-%02dT%02d:%02d:%02dZ",
+                 utc_time.tm_year + 1900, utc_time.tm_mon + 1, utc_time.tm_mday,
+                 utc_time.tm_hour, utc_time.tm_min, utc_time.tm_sec);
+    } else {
+        ESP_LOGW(TAG, "System clock is not yet at a plausible UTC time (epoch: %lld)",
+                 (long long)current_time);
+    }
+}
+
+esp_err_t greenhouse_time_sync_utc(void)
+{
+    const char *server = CONFIG_GREENHOUSE_TIME_SNTP_SERVER;
+    if (server[0] == '\0') {
+        ESP_LOGE(TAG, "No SNTP server hostname is configured");
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    esp_err_t error = diagnose_dns(server);
+    if (error != ESP_OK) {
+        ESP_LOGE(TAG, "Cannot start SNTP because the configured server did not resolve");
+        return error;
+    }
+
+    esp_sntp_config_t config = ESP_NETIF_SNTP_DEFAULT_CONFIG(CONFIG_GREENHOUSE_TIME_SNTP_SERVER);
+    config.start = true;
+    config.wait_for_sync = true;
+
+    ESP_LOGI(TAG, "Initializing SNTP (automatic start enabled, timeout: %d ms)",
+             CONFIG_GREENHOUSE_TIME_SYNC_TIMEOUT_MS);
+    error = esp_netif_sntp_init(&config);
+    if (error != ESP_OK) {
+        ESP_LOGE(TAG, "SNTP initialization failed: %s (0x%x)",
+                 esp_err_to_name(error), (unsigned int)error);
+        return error;
+    }
+
+    ESP_LOGI(TAG, "Waiting for SNTP response from %s", server);
+    error = esp_netif_sntp_sync_wait(pdMS_TO_TICKS(CONFIG_GREENHOUSE_TIME_SYNC_TIMEOUT_MS));
+
+    if (error == ESP_ERR_TIMEOUT) {
+        unsigned int reachability = 0;
+        const esp_err_t reachability_error = esp_netif_sntp_reachability(0, &reachability);
+        if (reachability_error == ESP_OK) {
+            ESP_LOGW(TAG, "SNTP server reachability register: 0x%02x", reachability);
+            if (reachability == 0) {
+                ESP_LOGE(TAG, "No SNTP replies received; check outbound UDP/123, hotspot/firewall policy, and server availability");
+            } else {
+                ESP_LOGW(TAG, "SNTP packets have been received, but synchronization was not confirmed; inspect server response and clock status");
+            }
+        } else {
+            ESP_LOGW(TAG, "Unable to read SNTP reachability: %s",
+                     esp_err_to_name(reachability_error));
+        }
+    }
+
+    esp_netif_sntp_deinit();
+
+    if (error != ESP_OK) {
+        ESP_LOGE(TAG, "SNTP synchronization failed: %s (0x%x)",
+                 esp_err_to_name(error), (unsigned int)error);
+        log_clock_time();
+        return error;
+    }
+
+    const time_t synchronized_time = time(NULL);
+    if (synchronized_time < GREENHOUSE_TIME_MIN_VALID_EPOCH) {
+        ESP_LOGE(TAG, "SNTP reported synchronization, but the system clock is not plausible");
+        log_clock_time();
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    ESP_LOGI(TAG, "UTC time synchronized successfully");
+    log_clock_time();
+    return ESP_OK;
+}

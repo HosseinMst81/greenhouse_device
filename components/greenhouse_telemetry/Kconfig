@@ -1,0 +1,11 @@
+menu "Greenhouse Telemetry Configuration"
+
+    config GREENHOUSE_TELEMETRY_API_KEY
+        string "Device API key"
+        default ""
+        help
+            API key sent in the X-API-Key header. Configure locally with
+            idf.py menuconfig. Keep sdkconfig out of version control and never
+            share build logs or configuration exports containing this value.
+
+endmenu
