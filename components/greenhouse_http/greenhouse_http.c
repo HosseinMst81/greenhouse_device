@@ -1,5 +1,6 @@
 #include "greenhouse_http.h"
 
+#include <limits.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,10 +21,6 @@ typedef struct {
     bool overflow;
 } greenhouse_http_response_t;
 
-/*
- * HTTP_EVENT_ON_DATA can be called repeatedly for one response. Keep the
- * chunks in a bounded buffer so the caller logs only a complete body.
- */
 static esp_err_t http_event_handler(esp_http_client_event_t *event)
 {
     if (event == NULL || event->user_data == NULL) {
@@ -57,17 +54,36 @@ static bool is_valid_path(const char *path)
 
     for (const unsigned char *character = (const unsigned char *)path;
          *character != '\0'; ++character) {
-        /* Reject control characters, spaces, fragments, and backslashes. */
         if (*character <= 0x20 || *character == 0x7f ||
             *character == '#' || *character == '\\') {
             return false;
         }
     }
-
     return true;
 }
 
-esp_err_t greenhouse_http_get(const char *path)
+static bool is_valid_header(const char *name, const char *value)
+{
+    if (name == NULL || name[0] == '\0' || value == NULL || value[0] == '\0') {
+        return false;
+    }
+
+    for (const unsigned char *character = (const unsigned char *)name;
+         *character != '\0'; ++character) {
+        if (*character <= 0x20 || *character >= 0x7f || *character == ':') {
+            return false;
+        }
+    }
+    for (const unsigned char *character = (const unsigned char *)value;
+         *character != '\0'; ++character) {
+        if (*character < 0x20 || *character == 0x7f) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static esp_err_t build_request_url(const char *path, char *url, size_t url_size)
 {
     if (!is_valid_path(path)) {
         ESP_LOGE(TAG, "Invalid request path");
@@ -81,11 +97,34 @@ esp_err_t greenhouse_http_get(const char *path)
         return ESP_ERR_INVALID_STATE;
     }
 
-    char url[GREENHOUSE_HTTP_URL_MAX_LENGTH];
-    const int url_length = snprintf(url, sizeof(url), "%s%s", base_url, path);
-    if (url_length < 0 || (size_t)url_length >= sizeof(url)) {
+    const int url_length = snprintf(url, url_size, "%s%s", base_url, path);
+    if (url_length < 0 || (size_t)url_length >= url_size) {
         ESP_LOGE(TAG, "Request URL exceeds the supported length");
         return ESP_ERR_INVALID_SIZE;
+    }
+    return ESP_OK;
+}
+
+static esp_err_t perform_request(esp_http_client_method_t method,
+                                 const char *path,
+                                 const char *json_body,
+                                 const char *header_name,
+                                 const char *header_value,
+                                 int *status_code,
+                                 char *response_body,
+                                 size_t response_body_size)
+{
+    char url[GREENHOUSE_HTTP_URL_MAX_LENGTH];
+    esp_err_t error = build_request_url(path, url, sizeof(url));
+    if (error != ESP_OK) {
+        return error;
+    }
+
+    if (method == HTTP_METHOD_POST &&
+        (json_body == NULL || !is_valid_header(header_name, header_value) ||
+         status_code == NULL || response_body == NULL || response_body_size == 0)) {
+        ESP_LOGE(TAG, "Invalid HTTP POST arguments");
+        return ESP_ERR_INVALID_ARG;
     }
 
     greenhouse_http_response_t response = {0};
@@ -103,10 +142,9 @@ esp_err_t greenhouse_http_get(const char *path)
         .buffer_size = GREENHOUSE_HTTP_CLIENT_BUFFER_SIZE,
     };
 
-    ESP_LOGI(TAG, "Sending GET request");
+    ESP_LOGI(TAG, "Sending %s request", method == HTTP_METHOD_GET ? "GET" : "POST");
     ESP_LOGI(TAG, "Request URL: %s", url);
 
-    esp_err_t error = ESP_OK;
     esp_http_client_handle_t client = esp_http_client_init(&config);
     if (client == NULL) {
         ESP_LOGE(TAG, "HTTP client initialization failed");
@@ -114,10 +152,29 @@ esp_err_t greenhouse_http_get(const char *path)
         goto cleanup;
     }
 
-    error = esp_http_client_set_method(client, HTTP_METHOD_GET);
+    error = esp_http_client_set_method(client, method);
     if (error != ESP_OK) {
-        ESP_LOGE(TAG, "Setting HTTP GET method failed: %s", esp_err_to_name(error));
+        ESP_LOGE(TAG, "Setting HTTP method failed: %s", esp_err_to_name(error));
         goto cleanup;
+    }
+
+    if (method == HTTP_METHOD_POST) {
+        error = esp_http_client_set_header(client, "Content-Type", "application/json");
+        if (error == ESP_OK) {
+            error = esp_http_client_set_header(client, header_name, header_value);
+        }
+        if (error == ESP_OK) {
+            const size_t body_length = strlen(json_body);
+            if (body_length > INT_MAX) {
+                error = ESP_ERR_INVALID_SIZE;
+            } else {
+                error = esp_http_client_set_post_field(client, json_body, (int)body_length);
+            }
+        }
+        if (error != ESP_OK) {
+            ESP_LOGE(TAG, "Configuring HTTP POST failed: %s", esp_err_to_name(error));
+            goto cleanup;
+        }
     }
 
     error = esp_http_client_perform(client);
@@ -127,8 +184,8 @@ esp_err_t greenhouse_http_get(const char *path)
         goto cleanup;
     }
 
-    const int status_code = esp_http_client_get_status_code(client);
-    ESP_LOGI(TAG, "HTTP Status Code: %d", status_code);
+    const int received_status = esp_http_client_get_status_code(client);
+    ESP_LOGI(TAG, "HTTP Status Code: %d", received_status);
 
     if (response.overflow) {
         ESP_LOGE(TAG, "Response body exceeded the %u-byte limit",
@@ -137,23 +194,30 @@ esp_err_t greenhouse_http_get(const char *path)
         goto cleanup;
     }
 
-    ESP_LOGI(TAG, "Response Body: %s",
-             response.length > 0 ? response.body : "<empty>");
-
-    if (status_code < 200 || status_code >= 300) {
-        ESP_LOGE(TAG, "Backend returned non-success HTTP status %d", status_code);
-        error = ESP_ERR_INVALID_RESPONSE;
-        goto cleanup;
+    if (method == HTTP_METHOD_GET) {
+        ESP_LOGI(TAG, "Response Body: %s",
+                 response.length > 0 ? response.body : "<empty>");
+        if (received_status < 200 || received_status >= 300) {
+            ESP_LOGE(TAG, "Backend returned non-success HTTP status %d", received_status);
+            error = ESP_ERR_INVALID_RESPONSE;
+            goto cleanup;
+        }
+        ESP_LOGI(TAG, "HTTP GET completed successfully");
+    } else {
+        if (response.length + 1 > response_body_size) {
+            ESP_LOGE(TAG, "Response body exceeds caller buffer capacity");
+            error = ESP_ERR_INVALID_SIZE;
+            goto cleanup;
+        }
+        memcpy(response_body, response.body, response.length + 1);
+        *status_code = received_status;
     }
-
-    ESP_LOGI(TAG, "HTTP GET completed successfully");
 
 cleanup:
     if (client != NULL) {
-        esp_err_t cleanup_error = esp_http_client_cleanup(client);
+        const esp_err_t cleanup_error = esp_http_client_cleanup(client);
         if (cleanup_error != ESP_OK) {
-            ESP_LOGW(TAG, "HTTP client cleanup failed: %s",
-                     esp_err_to_name(cleanup_error));
+            ESP_LOGW(TAG, "HTTP client cleanup failed: %s", esp_err_to_name(cleanup_error));
             if (error == ESP_OK) {
                 error = cleanup_error;
             }
@@ -161,4 +225,23 @@ cleanup:
     }
     free(response.body);
     return error;
+}
+
+esp_err_t greenhouse_http_get(const char *path)
+{
+    return perform_request(HTTP_METHOD_GET, path, NULL, NULL, NULL,
+                           NULL, NULL, 0);
+}
+
+esp_err_t greenhouse_http_post_json(const char *path,
+                                     const char *json_body,
+                                     const char *header_name,
+                                     const char *header_value,
+                                     int *status_code,
+                                     char *response_body,
+                                     size_t response_body_size)
+{
+    return perform_request(HTTP_METHOD_POST, path, json_body,
+                           header_name, header_value, status_code,
+                           response_body, response_body_size);
 }
