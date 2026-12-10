@@ -55,7 +55,7 @@ esp_err_t greenhouse_wifi_load_config(wifi_config_t *config)
     config->sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
     config->sta.failure_retry_cnt = 3;
 
-    ESP_LOGI(TAG, "Configured station SSID: %s", ssid);
+    ESP_LOGI(TAG, "Station SSID configured");
     ESP_LOGI(TAG, "Station password: %s", password_length == 0 ? "not configured (open network)" : "configured");
     return ESP_OK;
 }
