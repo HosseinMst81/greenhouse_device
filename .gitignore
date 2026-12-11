@@ -19,6 +19,7 @@
 # Build artifacts and directories
 **/build/
 build/
+/build-4mb/
 *.o
 *.a
 *.out
@@ -31,6 +32,9 @@ build/
 flasher_args.json # Generated in build directory
 sdkconfig.old
 sdkconfig
+
+# Environment-specific MQTT trust anchor (optional local broker CA)
+/components/greenhouse_mqtt/certs/broker_ca.pem
 
 # ESP-IDF dependencies
 # For older versions or manual component management
