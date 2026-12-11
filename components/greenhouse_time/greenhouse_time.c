@@ -14,6 +14,24 @@
 
 static const char *TAG = "GREENHOUSE_TIME";
 
+esp_err_t greenhouse_time_get_utc_timestamp(char *timestamp, size_t timestamp_size)
+{
+    if (timestamp == NULL || timestamp_size < 25) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const time_t now = time(NULL);
+    if (now < GREENHOUSE_TIME_MIN_VALID_EPOCH) {
+        ESP_LOGE(TAG, "System clock is not synchronized to a valid UTC time");
+        return ESP_ERR_INVALID_STATE;
+    }
+    struct tm utc_time;
+    if (gmtime_r(&now, &utc_time) == NULL ||
+        strftime(timestamp, timestamp_size, "%Y-%m-%dT%H:%M:%S.000Z", &utc_time) != 24) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    return greenhouse_time_is_valid_utc_timestamp(timestamp) ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+
 static esp_err_t diagnose_dns(const char *hostname)
 {
     const struct addrinfo hints = {

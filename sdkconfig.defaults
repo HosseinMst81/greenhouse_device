@@ -1,0 +1,7 @@
+# The physical ESP32 board has 4 MB flash. The 1.5 MB single-app partition
+# gives the MQTT + TLS firmware room to grow beyond the default 1 MB partition.
+CONFIG_IDF_TARGET="esp32"
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
+CONFIG_GREENHOUSE_MQTT_USE_TLS=y
+CONFIG_GREENHOUSE_MQTT_PROVISIONED_DEVICE_API_KEY=""

@@ -1,0 +1,64 @@
+menu "Greenhouse MQTT Configuration"
+
+    config GREENHOUSE_MQTT_DEVICE_ID
+        string "Provisioned Device ID (UUID)"
+        default ""
+        help
+            Device UUID issued by the Backend Device provisioning workflow.
+
+    config GREENHOUSE_MQTT_PROVISIONED_DEVICE_API_KEY
+        string "Newly provisioned Device API key"
+        default ""
+        help
+            Raw Device API key from the current Backend provisioning operation.
+            This is deliberately a new configuration key so legacy local API key
+            settings cannot be reused accidentally. Stored only in sdkconfig.
+            Never paste this value into source files or share config dumps.
+
+    config GREENHOUSE_MQTT_BROKER_HOST
+        string "MQTT broker hostname or IP address"
+        default ""
+        help
+            Hostname or IPv4 address supplied for the target Backend environment.
+
+    config GREENHOUSE_MQTT_BROKER_PORT
+        int "MQTT broker port"
+        range 1 65535
+        default 8883
+
+    config GREENHOUSE_MQTT_USE_TLS
+        bool "Require TLS with broker certificate verification"
+        default y
+        select MBEDTLS_CERTIFICATE_BUNDLE
+
+    config GREENHOUSE_MQTT_KEEPALIVE_SECONDS
+        int "MQTT keepalive (seconds)"
+        range 15 300
+        default 60
+
+    config GREENHOUSE_MQTT_CONNECT_TIMEOUT_MS
+        int "MQTT connection timeout (milliseconds)"
+        range 1000 120000
+        default 20000
+
+    config GREENHOUSE_MQTT_RECONNECT_MAX_ATTEMPTS
+        int "Maximum manual reconnect attempts"
+        range 1 10
+        default 5
+
+    config GREENHOUSE_MQTT_RECONNECT_BASE_DELAY_MS
+        int "Reconnect base delay (milliseconds)"
+        range 250 10000
+        default 1000
+
+    config GREENHOUSE_MQTT_RECONNECT_MAX_DELAY_MS
+        int "Reconnect maximum delay (milliseconds)"
+        range 1000 60000
+        default 16000
+
+    config GREENHOUSE_MQTT_VALIDATION_DISCONNECT_TIMEOUT_MS
+        int "Validation session invalidation timeout (milliseconds)"
+        range 1000 120000
+        default 30000
+
+endmenu
