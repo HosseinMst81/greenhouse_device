@@ -11,6 +11,61 @@
 #define TELEMETRY_MAX_READINGS 32
 #define TELEMETRY_MAX_PACKET_SIZE 16384
 
+bool greenhouse_telemetry_record_transition(
+    greenhouse_telemetry_record_state_t current,
+    greenhouse_telemetry_record_event_t event,
+    greenhouse_telemetry_record_state_t *next)
+{
+    if (next == NULL) {
+        return false;
+    }
+
+    greenhouse_telemetry_record_state_t target;
+    switch (event) {
+    case GREENHOUSE_TELEMETRY_RECORD_EVENT_PERSISTED:
+        if (current != GREENHOUSE_TELEMETRY_RECORD_CREATED) return false;
+        target = GREENHOUSE_TELEMETRY_RECORD_PERSISTED;
+        break;
+    case GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBLISH_STARTED:
+        if (current != GREENHOUSE_TELEMETRY_RECORD_PERSISTED &&
+            current != GREENHOUSE_TELEMETRY_RECORD_RETRY_PENDING) return false;
+        target = GREENHOUSE_TELEMETRY_RECORD_PUBLISHING;
+        break;
+    case GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBLISH_ACCEPTED:
+        if (current != GREENHOUSE_TELEMETRY_RECORD_PUBLISHING) return false;
+        target = GREENHOUSE_TELEMETRY_RECORD_WAITING_FOR_PUBACK;
+        break;
+    case GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBACK_RECEIVED:
+        if (current != GREENHOUSE_TELEMETRY_RECORD_WAITING_FOR_PUBACK) return false;
+        target = GREENHOUSE_TELEMETRY_RECORD_WAITING_FOR_BACKEND_ACK;
+        break;
+    case GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBLISH_FAILED:
+    case GREENHOUSE_TELEMETRY_RECORD_EVENT_ACK_TIMEOUT:
+    case GREENHOUSE_TELEMETRY_RECORD_EVENT_DISCONNECTED:
+        if (current != GREENHOUSE_TELEMETRY_RECORD_WAITING_FOR_PUBACK &&
+            current != GREENHOUSE_TELEMETRY_RECORD_WAITING_FOR_BACKEND_ACK &&
+            current != GREENHOUSE_TELEMETRY_RECORD_PUBLISHING) return false;
+        target = GREENHOUSE_TELEMETRY_RECORD_RETRY_PENDING;
+        break;
+    case GREENHOUSE_TELEMETRY_RECORD_EVENT_ACK_DONE:
+        if (current != GREENHOUSE_TELEMETRY_RECORD_WAITING_FOR_BACKEND_ACK) return false;
+        target = GREENHOUSE_TELEMETRY_RECORD_COMPLETED;
+        break;
+    case GREENHOUSE_TELEMETRY_RECORD_EVENT_ACK_DROP:
+        if (current != GREENHOUSE_TELEMETRY_RECORD_WAITING_FOR_BACKEND_ACK) return false;
+        target = GREENHOUSE_TELEMETRY_RECORD_REJECTED;
+        break;
+    case GREENHOUSE_TELEMETRY_RECORD_EVENT_DEAD_LETTERED:
+        if (current != GREENHOUSE_TELEMETRY_RECORD_REJECTED) return false;
+        target = GREENHOUSE_TELEMETRY_RECORD_DEAD_LETTER;
+        break;
+    default:
+        return false;
+    }
+    *next = target;
+    return true;
+}
+
 static bool metric_id_is_valid(const char *metric)
 {
     if (metric == NULL) {
