@@ -1,0 +1,163 @@
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "greenhouse_telemetry.h"
+#include "greenhouse_time.h"
+#include "greenhouse_validation.h"
+#include "greenhouse_mqtt.h"
+
+static const char *VALID_TIMESTAMP = "2026-12-11T00:00:00.000Z";
+
+static void test_timestamp_validation(void)
+{
+    assert(greenhouse_time_is_valid_utc_timestamp(VALID_TIMESTAMP));
+    assert(greenhouse_time_is_valid_utc_timestamp("2024-02-29T23:59:59.999Z"));
+    assert(!greenhouse_time_is_valid_utc_timestamp("2025-02-29T12:00:00.000Z"));
+    assert(!greenhouse_time_is_valid_utc_timestamp("2026-13-11T00:00:00.000Z"));
+    assert(!greenhouse_time_is_valid_utc_timestamp("2026-12-11T24:00:00.000Z"));
+    assert(!greenhouse_time_is_valid_utc_timestamp("2026-12-11T00:00:00+00:00"));
+    assert(!greenhouse_time_is_valid_utc_timestamp("2019-12-31T23:59:59.000Z"));
+    assert(!greenhouse_time_is_valid_utc_timestamp(NULL));
+}
+
+static void test_validation_message(void)
+{
+    char payload[160];
+    const char expected[] =
+        "{\"version\":1,\"event\":\"connectivity_check\",\"reportedAt\":\"2026-12-11T00:00:00.000Z\"}";
+    assert(greenhouse_validation_build_message(VALID_TIMESTAMP, payload,
+                                               sizeof(payload)) == ESP_OK);
+    assert(strcmp(payload, expected) == 0);
+    assert(greenhouse_validation_build_message("invalid", payload,
+                                               sizeof(payload)) == ESP_ERR_INVALID_ARG);
+    assert(greenhouse_validation_build_message(VALID_TIMESTAMP, payload, 8) ==
+           ESP_ERR_INVALID_SIZE);
+}
+
+static void test_batch_packet(void)
+{
+    const greenhouse_telemetry_reading_t readings[] = {
+        {"temp_ambient_1", 24.5},
+        {"humidity_ambient_1", 90.0},
+        {"co2_level", 1200.0},
+    };
+    char payload[512];
+    size_t payload_length = 0;
+    const char expected[] =
+        "{\"version\":1,\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"readings\":["
+        "{\"metric\":\"temp_ambient_1\",\"value\":24.5},"
+        "{\"metric\":\"humidity_ambient_1\",\"value\":90},"
+        "{\"metric\":\"co2_level\",\"value\":1200}]}";
+    assert(greenhouse_telemetry_build_batch_packet(
+               VALID_TIMESTAMP, readings, 3, payload, sizeof(payload),
+               &payload_length) == ESP_OK);
+    assert(payload_length == strlen(expected));
+    assert(strcmp(payload, expected) == 0);
+
+    const greenhouse_telemetry_reading_t duplicate[] = {
+        {"temp_ambient_1", 24.5}, {"temp_ambient_1", 25.0},
+    };
+    assert(greenhouse_telemetry_build_batch_packet(
+               VALID_TIMESTAMP, duplicate, 2, payload, sizeof(payload),
+               &payload_length) == ESP_ERR_INVALID_ARG);
+
+    const greenhouse_telemetry_reading_t unknown[] = {{"metric_unregistered", 1.0}};
+    assert(greenhouse_telemetry_build_batch_packet(
+               VALID_TIMESTAMP, unknown, 1, payload, sizeof(payload),
+               &payload_length) == ESP_OK);
+
+    const greenhouse_telemetry_reading_t nan_value[] = {{"temp_ambient_1", NAN}};
+    assert(greenhouse_telemetry_build_batch_packet(
+               VALID_TIMESTAMP, nan_value, 1, payload, sizeof(payload),
+               &payload_length) == ESP_ERR_INVALID_ARG);
+
+    const greenhouse_telemetry_reading_t infinity_value[] = {{"co2_level", INFINITY}};
+    assert(greenhouse_telemetry_build_batch_packet(
+               VALID_TIMESTAMP, infinity_value, 1, payload, sizeof(payload),
+               &payload_length) == ESP_ERR_INVALID_ARG);
+
+    const greenhouse_telemetry_reading_t invalid_metric[] = {{"Temp-Ambient", 24.5}};
+    assert(greenhouse_telemetry_build_batch_packet(
+               VALID_TIMESTAMP, invalid_metric, 1, payload, sizeof(payload),
+               &payload_length) == ESP_ERR_INVALID_ARG);
+
+    const greenhouse_telemetry_reading_t invalid_metric_length[] = {
+        {"this_metric_identifier_is_far_too_long_to_be_valid_and_exceeds_sixty_four_chars", 1.0},
+    };
+    assert(greenhouse_telemetry_build_batch_packet(
+               VALID_TIMESTAMP, invalid_metric_length, 1, payload, sizeof(payload),
+               &payload_length) == ESP_ERR_INVALID_ARG);
+
+    greenhouse_telemetry_reading_t maximum_readings[32];
+    char metric_names[32][16];
+    for (size_t index = 0; index < 32; ++index) {
+        snprintf(metric_names[index], sizeof(metric_names[index]), "metric_%02u",
+                 (unsigned int)index);
+        maximum_readings[index].metric = metric_names[index];
+        maximum_readings[index].value = (double)index;
+    }
+    char maximum_payload[4096];
+    assert(greenhouse_telemetry_build_batch_packet(
+               VALID_TIMESTAMP, maximum_readings, 32, maximum_payload,
+               sizeof(maximum_payload),
+               &payload_length) == ESP_OK);
+
+    greenhouse_telemetry_reading_t too_many[33];
+    for (size_t index = 0; index < 33; ++index) {
+        too_many[index] = readings[index % 3];
+    }
+    assert(greenhouse_telemetry_build_batch_packet(
+               VALID_TIMESTAMP, too_many, 33, payload, sizeof(payload),
+               &payload_length) == ESP_ERR_INVALID_ARG);
+
+    assert(greenhouse_telemetry_build_batch_packet(
+               "bad timestamp", readings, 3, payload, sizeof(payload),
+               &payload_length) == ESP_ERR_INVALID_ARG);
+    assert(greenhouse_telemetry_build_batch_packet(
+               VALID_TIMESTAMP, readings, 3, payload, 8,
+               &payload_length) == ESP_ERR_INVALID_SIZE);
+    assert(greenhouse_telemetry_build_batch_packet(
+               VALID_TIMESTAMP, readings, 0, payload, sizeof(payload),
+               &payload_length) == ESP_ERR_INVALID_ARG);
+}
+
+static void test_terminal_ack_parser(void)
+{
+    greenhouse_telemetry_ack_t outcome;
+    assert(greenhouse_telemetry_parse_ack("DONE", 4, &outcome) == ESP_OK);
+    assert(outcome == GREENHOUSE_TELEMETRY_ACK_DONE);
+    assert(greenhouse_telemetry_parse_ack("DROP", 4, &outcome) == ESP_OK);
+    assert(outcome == GREENHOUSE_TELEMETRY_ACK_DROP);
+    assert(greenhouse_telemetry_parse_ack("DONE\n", 5, &outcome) == ESP_ERR_INVALID_RESPONSE);
+    assert(greenhouse_telemetry_parse_ack("{\"status\":\"DONE\"}", 16,
+                                          &outcome) == ESP_ERR_INVALID_RESPONSE);
+    assert(greenhouse_telemetry_parse_ack(NULL, 0, &outcome) == ESP_ERR_INVALID_ARG);
+}
+
+static void test_reconnect_backoff(void)
+{
+    assert(greenhouse_mqtt_reconnect_delay_ms(1000, 16000, 1, 0) == 1000);
+    assert(greenhouse_mqtt_reconnect_delay_ms(1000, 16000, 2, 0) == 2000);
+    assert(greenhouse_mqtt_reconnect_delay_ms(1000, 16000, 3, 0) == 4000);
+    assert(greenhouse_mqtt_reconnect_delay_ms(1000, 16000, 4, 0) == 8000);
+    assert(greenhouse_mqtt_reconnect_delay_ms(1000, 16000, 5, 0) == 16000);
+    assert(greenhouse_mqtt_reconnect_delay_ms(1000, 16000, 9, UINT32_MAX) <= 16000);
+    assert(greenhouse_mqtt_reconnect_delay_ms(1000, 16000, 1, UINT32_MAX) <= 1250);
+    assert(greenhouse_mqtt_reconnect_delay_ms(1000, 16000, 1, UINT32_MAX) >= 1000);
+    assert(greenhouse_mqtt_reconnect_delay_ms(0, 16000, 1, 0) == 0);
+    assert(greenhouse_mqtt_reconnect_delay_ms(2000, 1000, 1, 0) == 0);
+    assert(greenhouse_mqtt_reconnect_delay_ms(1000, 16000, 0, 0) == 0);
+}
+
+int main(void)
+{
+    test_timestamp_validation();
+    test_validation_message();
+    test_batch_packet();
+    test_terminal_ack_parser();
+    test_reconnect_backoff();
+    puts("PASS: timestamp, validation, batch, ACK, and reconnect backoff tests");
+    return 0;
+}
