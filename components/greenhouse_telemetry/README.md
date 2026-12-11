@@ -38,5 +38,13 @@ distinguish a replayed ACK if two packets for the same device reuse the exact
 same timestamp; the Backend contract does not provide a stronger correlation
 guarantee.
 
+The durable-delivery design, storage evaluation, state machine, capacity
+envelope, crash boundaries, and outstanding Backend alignment decisions are
+tracked in [`docs/telemetry-delivery-reliability.md`](../../docs/telemetry-delivery-reliability.md).
+The queue-to-wire boundary is declared in
+`include/greenhouse_telemetry_protocol_adapter.h`; it intentionally has no
+default adapter until Backend and firmware agree on packet identity and ACK
+correlation.
+
 Configure the ACK timeout under **Greenhouse Telemetry Configuration** in
 `idf.py menuconfig`.
