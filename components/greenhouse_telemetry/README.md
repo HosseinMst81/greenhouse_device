@@ -23,11 +23,20 @@ application ACK indicates the Backend Worker reached `DONE` or `DROP`.
 
 ## ACK wire format
 
-The commissioning brief names the terminal outcomes `DONE` and `DROP` but does
-not include the actual ACK payload schema. The current parser therefore accepts
-only the exact four-byte payloads `DONE` and `DROP`, with no JSON fields or
-additional framing. Confirm this wire representation against the Backend
-protocol before the physical end-to-end test.
+The device subscribes to `devices/{deviceId}/ack` at QoS 1 and validates the
+Backend version-1 JSON envelope: integer `version`, canonical UTC `recordedAt`,
+and `outcome` (`DONE` or `DROP`). Optional `reason` must be a string and
+`rejected` must be an array. Rejected-reading entries follow the Backend shape
+`{ metric: string, value: number, reason: string }`; firmware records the array
+count without needing to interpret individual rejection details.
+
+The ACK contract has no message ID. Firmware therefore allows exactly one
+telemetry packet in flight and accepts an ACK only when its `recordedAt` exactly
+matches that packet and it arrives on the device-specific ACK topic. Duplicate,
+late, and unrelated timestamps are ignored. Timestamp matching cannot
+distinguish a replayed ACK if two packets for the same device reuse the exact
+same timestamp; the Backend contract does not provide a stronger correlation
+guarantee.
 
 Configure the ACK timeout under **Greenhouse Telemetry Configuration** in
 `idf.py menuconfig`.
