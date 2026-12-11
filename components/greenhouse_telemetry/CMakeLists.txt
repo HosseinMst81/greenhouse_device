@@ -1,5 +1,7 @@
 idf_component_register(
-    SRCS "greenhouse_telemetry.c"
+    SRCS
+        "greenhouse_telemetry.c"
+        "greenhouse_telemetry_protocol.c"
     INCLUDE_DIRS "include"
-    REQUIRES greenhouse_http
+    REQUIRES greenhouse_mqtt greenhouse_time freertos
 )
