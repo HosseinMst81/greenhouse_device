@@ -2,8 +2,10 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
+#include "cJSON.h"
 #include "greenhouse_time.h"
 
 #define TELEMETRY_MAX_READINGS 32
@@ -80,18 +82,137 @@ esp_err_t greenhouse_telemetry_build_batch_packet(
 }
 
 esp_err_t greenhouse_telemetry_parse_ack(const char *payload, size_t payload_length,
-                                          greenhouse_telemetry_ack_t *outcome)
+                                          greenhouse_telemetry_ack_message_t *ack)
 {
-    if (payload == NULL || outcome == NULL) {
+    if (payload == NULL || ack == NULL || payload_length == 0 || payload_length > 1024) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (payload_length == 4 && memcmp(payload, "DONE", 4) == 0) {
-        *outcome = GREENHOUSE_TELEMETRY_ACK_DONE;
-        return ESP_OK;
+
+    char *json = malloc(payload_length + 1);
+    if (json == NULL) {
+        return ESP_ERR_NO_MEM;
     }
-    if (payload_length == 4 && memcmp(payload, "DROP", 4) == 0) {
-        *outcome = GREENHOUSE_TELEMETRY_ACK_DROP;
-        return ESP_OK;
+    memcpy(json, payload, payload_length);
+    json[payload_length] = '\0';
+
+    const char *parse_end = NULL;
+    cJSON *root = cJSON_ParseWithLengthOpts(json, payload_length + 1, &parse_end, 1);
+    if (root == NULL || parse_end == NULL) {
+        cJSON_Delete(root);
+        free(json);
+        return ESP_ERR_INVALID_RESPONSE;
     }
-    return ESP_ERR_INVALID_RESPONSE;
+    while (*parse_end == ' ' || *parse_end == '\t' || *parse_end == '\r' ||
+           *parse_end == '\n') {
+        ++parse_end;
+    }
+    if (parse_end != json + payload_length || *parse_end != '\0' ||
+        !cJSON_IsObject(root)) {
+        cJSON_Delete(root);
+        free(json);
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+
+    const cJSON *version = cJSON_GetObjectItemCaseSensitive(root, "version");
+    const cJSON *recorded_at = cJSON_GetObjectItemCaseSensitive(root, "recordedAt");
+    const cJSON *outcome = cJSON_GetObjectItemCaseSensitive(root, "outcome");
+    const cJSON *reason = cJSON_GetObjectItemCaseSensitive(root, "reason");
+    const cJSON *rejected = cJSON_GetObjectItemCaseSensitive(root, "rejected");
+    esp_err_t result = ESP_ERR_INVALID_RESPONSE;
+    greenhouse_telemetry_ack_message_t parsed = {0};
+
+    if (!cJSON_IsNumber(version) || version->valuedouble != 1.0 ||
+        !cJSON_IsString(recorded_at) ||
+        !greenhouse_time_is_valid_utc_timestamp(recorded_at->valuestring) ||
+        !cJSON_IsString(outcome)) {
+        goto cleanup;
+    }
+    if (strcmp(outcome->valuestring, "DONE") == 0) {
+        parsed.outcome = GREENHOUSE_TELEMETRY_ACK_DONE;
+    } else if (strcmp(outcome->valuestring, "DROP") == 0) {
+        parsed.outcome = GREENHOUSE_TELEMETRY_ACK_DROP;
+    } else {
+        goto cleanup;
+    }
+    if (reason != NULL) {
+        if (!cJSON_IsString(reason) || reason->valuestring == NULL ||
+            strlen(reason->valuestring) >= sizeof(parsed.reason)) {
+            goto cleanup;
+        }
+        parsed.has_reason = true;
+        memcpy(parsed.reason, reason->valuestring, strlen(reason->valuestring) + 1);
+    }
+    if (rejected != NULL) {
+        if (!cJSON_IsArray(rejected)) {
+            goto cleanup;
+        }
+        parsed.has_rejected = true;
+        parsed.rejected_count = cJSON_GetArraySize(rejected);
+        for (int index = 0; index < parsed.rejected_count; ++index) {
+            const cJSON *entry = cJSON_GetArrayItem(rejected, index);
+            const cJSON *metric = cJSON_GetObjectItemCaseSensitive(entry, "metric");
+            const cJSON *value = cJSON_GetObjectItemCaseSensitive(entry, "value");
+            const cJSON *rejection_reason = cJSON_GetObjectItemCaseSensitive(entry, "reason");
+            if (!cJSON_IsObject(entry) || !cJSON_IsString(metric) ||
+                metric->valuestring == NULL || !cJSON_IsNumber(value) ||
+                !isfinite(value->valuedouble) || !cJSON_IsString(rejection_reason) ||
+                rejection_reason->valuestring == NULL) {
+                goto cleanup;
+            }
+        }
+    }
+    memcpy(parsed.recorded_at, recorded_at->valuestring, sizeof(parsed.recorded_at));
+    *ack = parsed;
+    result = ESP_OK;
+
+cleanup:
+    cJSON_Delete(root);
+    free(json);
+    return result;
+}
+
+esp_err_t greenhouse_telemetry_transaction_begin(
+    greenhouse_telemetry_transaction_t *transaction, const char *recorded_at)
+{
+    if (transaction == NULL || !greenhouse_time_is_valid_utc_timestamp(recorded_at)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (transaction->state == GREENHOUSE_TELEMETRY_WAITING_FOR_ACK) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    memcpy(transaction->recorded_at, recorded_at, sizeof(transaction->recorded_at));
+    transaction->state = GREENHOUSE_TELEMETRY_WAITING_FOR_ACK;
+    return ESP_OK;
+}
+
+bool greenhouse_telemetry_transaction_accept_ack(
+    greenhouse_telemetry_transaction_t *transaction,
+    const greenhouse_telemetry_ack_message_t *ack)
+{
+    if (transaction == NULL || ack == NULL ||
+        transaction->state != GREENHOUSE_TELEMETRY_WAITING_FOR_ACK ||
+        (ack->outcome != GREENHOUSE_TELEMETRY_ACK_DONE &&
+         ack->outcome != GREENHOUSE_TELEMETRY_ACK_DROP) ||
+        !greenhouse_time_is_valid_utc_timestamp(ack->recorded_at) ||
+        strcmp(transaction->recorded_at, ack->recorded_at) != 0) {
+        return false;
+    }
+    transaction->state = ack->outcome == GREENHOUSE_TELEMETRY_ACK_DONE
+                             ? GREENHOUSE_TELEMETRY_ACK_COMPLETED_DONE
+                             : GREENHOUSE_TELEMETRY_ACK_COMPLETED_DROP;
+    return true;
+}
+
+bool greenhouse_telemetry_transaction_end(
+    greenhouse_telemetry_transaction_t *transaction,
+    greenhouse_telemetry_transaction_state_t terminal_state)
+{
+    if (transaction == NULL || transaction->state != GREENHOUSE_TELEMETRY_WAITING_FOR_ACK ||
+        (terminal_state != GREENHOUSE_TELEMETRY_ACK_TIMED_OUT &&
+         terminal_state != GREENHOUSE_TELEMETRY_ACK_DISCONNECTED &&
+         terminal_state != GREENHOUSE_TELEMETRY_ACK_ABORTED)) {
+        return false;
+    }
+    transaction->state = terminal_state;
+    return true;
 }
