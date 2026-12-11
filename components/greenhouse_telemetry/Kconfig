@@ -1,11 +1,11 @@
 menu "Greenhouse Telemetry Configuration"
 
-    config GREENHOUSE_TELEMETRY_API_KEY
-        string "Device API key"
-        default ""
+    config GREENHOUSE_TELEMETRY_ACK_TIMEOUT_MS
+        int "Terminal Backend ACK timeout (milliseconds)"
+        range 1000 180000
+        default 60000
         help
-            API key sent in the X-API-Key header. Configure locally with
-            idf.py menuconfig. Keep sdkconfig out of version control and never
-            share build logs or configuration exports containing this value.
+            Maximum time to wait for the Backend Worker terminal outcome after
+            the broker has acknowledged the QoS 1 publish.
 
 endmenu
