@@ -34,6 +34,38 @@ typedef enum {
     GREENHOUSE_TELEMETRY_ACK_ABORTED,
 } greenhouse_telemetry_transaction_state_t;
 
+/** Durable per-record lifecycle. Transport PUBACK is never a terminal state. */
+typedef enum {
+    GREENHOUSE_TELEMETRY_RECORD_CREATED,
+    GREENHOUSE_TELEMETRY_RECORD_PERSISTED,
+    GREENHOUSE_TELEMETRY_RECORD_PUBLISHING,
+    GREENHOUSE_TELEMETRY_RECORD_WAITING_FOR_PUBACK,
+    GREENHOUSE_TELEMETRY_RECORD_WAITING_FOR_BACKEND_ACK,
+    GREENHOUSE_TELEMETRY_RECORD_RETRY_PENDING,
+    GREENHOUSE_TELEMETRY_RECORD_COMPLETED,
+    GREENHOUSE_TELEMETRY_RECORD_REJECTED,
+    GREENHOUSE_TELEMETRY_RECORD_DEAD_LETTER,
+} greenhouse_telemetry_record_state_t;
+
+typedef enum {
+    GREENHOUSE_TELEMETRY_RECORD_EVENT_PERSISTED,
+    GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBLISH_STARTED,
+    GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBLISH_ACCEPTED,
+    GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBACK_RECEIVED,
+    GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBLISH_FAILED,
+    GREENHOUSE_TELEMETRY_RECORD_EVENT_ACK_TIMEOUT,
+    GREENHOUSE_TELEMETRY_RECORD_EVENT_DISCONNECTED,
+    GREENHOUSE_TELEMETRY_RECORD_EVENT_ACK_DONE,
+    GREENHOUSE_TELEMETRY_RECORD_EVENT_ACK_DROP,
+    GREENHOUSE_TELEMETRY_RECORD_EVENT_DEAD_LETTERED,
+} greenhouse_telemetry_record_event_t;
+
+/** Validate one lifecycle transition; callers persist the returned state before acting on it. */
+bool greenhouse_telemetry_record_transition(
+    greenhouse_telemetry_record_state_t current,
+    greenhouse_telemetry_record_event_t event,
+    greenhouse_telemetry_record_state_t *next);
+
 typedef struct {
     char recorded_at[25];
     greenhouse_telemetry_transaction_state_t state;
