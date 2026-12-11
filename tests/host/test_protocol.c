@@ -227,6 +227,54 @@ static void test_reconnect_backoff(void)
     assert(greenhouse_mqtt_reconnect_delay_ms(1000, 16000, 0, 0) == 0);
 }
 
+static void test_durable_record_lifecycle(void)
+{
+    greenhouse_telemetry_record_state_t state = GREENHOUSE_TELEMETRY_RECORD_CREATED;
+    assert(!greenhouse_telemetry_record_transition(
+        state, GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBLISH_STARTED, &state));
+    assert(state == GREENHOUSE_TELEMETRY_RECORD_CREATED);
+    assert(greenhouse_telemetry_record_transition(
+        state, GREENHOUSE_TELEMETRY_RECORD_EVENT_PERSISTED, &state));
+    assert(state == GREENHOUSE_TELEMETRY_RECORD_PERSISTED);
+    assert(greenhouse_telemetry_record_transition(
+        state, GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBLISH_STARTED, &state));
+    assert(state == GREENHOUSE_TELEMETRY_RECORD_PUBLISHING);
+    assert(greenhouse_telemetry_record_transition(
+        state, GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBLISH_ACCEPTED, &state));
+    assert(state == GREENHOUSE_TELEMETRY_RECORD_WAITING_FOR_PUBACK);
+    assert(greenhouse_telemetry_record_transition(
+        state, GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBACK_RECEIVED, &state));
+    assert(state == GREENHOUSE_TELEMETRY_RECORD_WAITING_FOR_BACKEND_ACK);
+
+    /* PUBACK is transport progress; only a terminal application ACK can finish. */
+    assert(!greenhouse_telemetry_record_transition(
+        GREENHOUSE_TELEMETRY_RECORD_WAITING_FOR_PUBACK,
+        GREENHOUSE_TELEMETRY_RECORD_EVENT_ACK_DONE, &state));
+    assert(greenhouse_telemetry_record_transition(
+        state, GREENHOUSE_TELEMETRY_RECORD_EVENT_ACK_TIMEOUT, &state));
+    assert(state == GREENHOUSE_TELEMETRY_RECORD_RETRY_PENDING);
+    assert(greenhouse_telemetry_record_transition(
+        state, GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBLISH_STARTED, &state));
+    assert(state == GREENHOUSE_TELEMETRY_RECORD_PUBLISHING);
+    assert(greenhouse_telemetry_record_transition(
+        state, GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBLISH_ACCEPTED, &state));
+    assert(state == GREENHOUSE_TELEMETRY_RECORD_WAITING_FOR_PUBACK);
+    assert(greenhouse_telemetry_record_transition(
+        state, GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBACK_RECEIVED, &state));
+    assert(greenhouse_telemetry_record_transition(
+        state, GREENHOUSE_TELEMETRY_RECORD_EVENT_ACK_DROP, &state));
+    assert(state == GREENHOUSE_TELEMETRY_RECORD_REJECTED);
+    assert(greenhouse_telemetry_record_transition(
+        state, GREENHOUSE_TELEMETRY_RECORD_EVENT_DEAD_LETTERED, &state));
+    assert(state == GREENHOUSE_TELEMETRY_RECORD_DEAD_LETTER);
+    assert(!greenhouse_telemetry_record_transition(
+        state, GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBLISH_STARTED, &state));
+    assert(!greenhouse_telemetry_record_transition(
+        state, GREENHOUSE_TELEMETRY_RECORD_EVENT_ACK_DONE, &state));
+    assert(!greenhouse_telemetry_record_transition(
+        state, GREENHOUSE_TELEMETRY_RECORD_EVENT_PERSISTED, NULL));
+}
+
 int main(void)
 {
     test_timestamp_validation();
@@ -235,6 +283,7 @@ int main(void)
     test_terminal_ack_parser();
     test_ack_transaction_state();
     test_reconnect_backoff();
-    puts("PASS: timestamp, validation, batch, JSON ACK, correlation, timeout, disconnect, and reconnect tests");
+    test_durable_record_lifecycle();
+    puts("PASS: timestamp, validation, batch, JSON ACK, correlation, timeout, disconnect, reconnect, and durable lifecycle tests");
     return 0;
 }
