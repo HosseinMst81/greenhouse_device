@@ -70,7 +70,7 @@ partition. This is too little headroom for a reliable follow-on firmware build.
 until changed. In `idf.py menuconfig`, set **Serial flasher config → Flash size**
 to **4 MB** and **Partition Table → Single factory app (large)**, save, then
 rebuild. The partition change is justified by the measured application size
-and the board's 4 MB flash. The isolated 4 MB build produced a 1,040,720-byte
+and the board's 4 MB flash. The isolated 4 MB build produced a 1,046,384-byte
 image with 32% free in the 1.5 MB application partition. It retains the
 single-app/no-OTA layout.
 
@@ -125,16 +125,22 @@ GREENHOUSE_TELEMETRY: Received Backend terminal ACK: DONE
 GREENHOUSE_MAIN: Backend terminal ACK confirmed: DONE
 ```
 
-An MQTT PUBACK is only broker receipt. A terminal `DONE` ACK is the Backend
-Worker outcome; database persistence still requires Backend-side verification.
+An MQTT PUBACK is only broker receipt. The firmware currently expects a
+version-1 JSON terminal ACK on the device-specific ACK topic, with integer
+`version`, matching `recordedAt`, and `outcome` equal to `DONE` or `DROP`.
+Optional `reason` is a string and optional `rejected` is an array of objects
+containing `metric` (string), `value` (number), and `reason` (string). A `DONE`
+ACK is the Backend Worker outcome; database persistence still requires
+Backend-side verification.
 
 ## Protocol item to confirm
 
 The mission contract specifies the terminal values `DONE` and `DROP` but does
-not include the ACK payload schema. The current parser accepts only the exact
-four-byte payloads `DONE` or `DROP`. Confirm the actual wire payload format with
-the Backend protocol owner before the physical end-to-end run; if it is a JSON
-object or another envelope, update the parser and tests to match that schema.
+not include the ACK payload schema. The current implementation and host tests
+use the JSON envelope described above, including `recordedAt` correlation.
+Confirm that exact shape and correlation behavior with the Backend protocol
+owner before the physical end-to-end run; update the parser and tests if the
+Backend emits a different envelope.
 
 Backend activation and persisted readings cannot be verified from this firmware
 repository. No physical ESP32 test has been performed by this implementation.
