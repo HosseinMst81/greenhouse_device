@@ -273,6 +273,29 @@ static void test_durable_record_lifecycle(void)
         state, GREENHOUSE_TELEMETRY_RECORD_EVENT_ACK_DONE, &state));
     assert(!greenhouse_telemetry_record_transition(
         state, GREENHOUSE_TELEMETRY_RECORD_EVENT_PERSISTED, NULL));
+
+    state = GREENHOUSE_TELEMETRY_RECORD_PERSISTED;
+    assert(greenhouse_telemetry_record_transition(
+        state, GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBLISH_STARTED, &state));
+    assert(greenhouse_telemetry_record_transition(
+        state, GREENHOUSE_TELEMETRY_RECORD_EVENT_DISCONNECTED, &state));
+    assert(state == GREENHOUSE_TELEMETRY_RECORD_RETRY_PENDING);
+    assert(!greenhouse_telemetry_record_transition(
+        state, GREENHOUSE_TELEMETRY_RECORD_EVENT_ACK_DONE, &state));
+
+    assert(greenhouse_telemetry_record_transition(
+        state, GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBLISH_STARTED, &state));
+    assert(greenhouse_telemetry_record_transition(
+        state, GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBLISH_ACCEPTED, &state));
+    assert(greenhouse_telemetry_record_transition(
+        state, GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBACK_RECEIVED, &state));
+    assert(greenhouse_telemetry_record_transition(
+        state, GREENHOUSE_TELEMETRY_RECORD_EVENT_ACK_DONE, &state));
+    assert(state == GREENHOUSE_TELEMETRY_RECORD_COMPLETED);
+    assert(!greenhouse_telemetry_record_transition(
+        state, GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBLISH_STARTED, &state));
+    assert(!greenhouse_telemetry_record_transition(
+        state, GREENHOUSE_TELEMETRY_RECORD_EVENT_ACK_DROP, &state));
 }
 
 int main(void)
