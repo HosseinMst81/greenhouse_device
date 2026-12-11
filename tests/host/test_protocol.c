@@ -125,15 +125,91 @@ static void test_batch_packet(void)
 
 static void test_terminal_ack_parser(void)
 {
-    greenhouse_telemetry_ack_t outcome;
-    assert(greenhouse_telemetry_parse_ack("DONE", 4, &outcome) == ESP_OK);
-    assert(outcome == GREENHOUSE_TELEMETRY_ACK_DONE);
-    assert(greenhouse_telemetry_parse_ack("DROP", 4, &outcome) == ESP_OK);
-    assert(outcome == GREENHOUSE_TELEMETRY_ACK_DROP);
-    assert(greenhouse_telemetry_parse_ack("DONE\n", 5, &outcome) == ESP_ERR_INVALID_RESPONSE);
-    assert(greenhouse_telemetry_parse_ack("{\"status\":\"DONE\"}", 16,
-                                          &outcome) == ESP_ERR_INVALID_RESPONSE);
-    assert(greenhouse_telemetry_parse_ack(NULL, 0, &outcome) == ESP_ERR_INVALID_ARG);
+    const char done_json[] =
+        "{\"version\":1,\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DONE\"}";
+    const char drop_json[] =
+        "{\"version\":1,\"recordedAt\":\"2026-12-11T00:00:00.000Z\","
+        "\"outcome\":\"DROP\",\"reason\":\"VALIDATION_FAILED\","
+        "\"rejected\":[{\"metric\":\"co2_level\",\"value\":1200,\"reason\":\"OUT_OF_RANGE\"}]}";
+    greenhouse_telemetry_ack_message_t ack;
+    assert(greenhouse_telemetry_parse_ack(done_json, strlen(done_json), &ack) == ESP_OK);
+    assert(ack.outcome == GREENHOUSE_TELEMETRY_ACK_DONE);
+    assert(strcmp(ack.recorded_at, VALID_TIMESTAMP) == 0);
+    assert(!ack.has_reason && !ack.has_rejected);
+    assert(greenhouse_telemetry_parse_ack(drop_json, strlen(drop_json), &ack) == ESP_OK);
+    assert(ack.outcome == GREENHOUSE_TELEMETRY_ACK_DROP);
+    assert(ack.has_reason && strcmp(ack.reason, "VALIDATION_FAILED") == 0);
+    assert(ack.has_rejected && ack.rejected_count == 1);
+
+    const char *invalid_payloads[] = {
+        "not-json",
+        "{\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DONE\"}",
+        "{\"version\":1,\"outcome\":\"DONE\"}",
+        "{\"version\":1,\"recordedAt\":\"2026-12-11T00:00:00.000Z\"}",
+        "{\"version\":2,\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DONE\"}",
+        "{\"version\":1,\"recordedAt\":\"2026-12-11T00:00:00+00:00\",\"outcome\":\"DONE\"}",
+        "{\"version\":1,\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"UNKNOWN\"}",
+        "{\"version\":1.5,\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DONE\"}",
+        "{\"version\":1,\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DONE\",\"reason\":7}",
+        "{\"version\":1,\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DONE\",\"rejected\":{}}",
+        "{\"version\":1,\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DROP\",\"rejected\":[\"bad\"]}",
+        "{\"version\":1,\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DROP\",\"rejected\":[{\"metric\":\"co2_level\",\"reason\":\"RANGE\"}]}",
+        "{\"version\":1,\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DROP\",\"rejected\":[{\"metric\":\"co2_level\",\"value\":1200,\"reason\":7}]}",
+        "{\"version\":1,\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DONE\"} trailing",
+        "DONE",
+    };
+    for (size_t index = 0; index < sizeof(invalid_payloads) / sizeof(invalid_payloads[0]); ++index) {
+        assert(greenhouse_telemetry_parse_ack(invalid_payloads[index],
+                                              strlen(invalid_payloads[index]),
+                                              &ack) == ESP_ERR_INVALID_RESPONSE);
+    }
+    assert(greenhouse_telemetry_parse_ack(NULL, 0, &ack) == ESP_ERR_INVALID_ARG);
+    assert(greenhouse_telemetry_parse_ack(done_json, strlen(done_json), NULL) == ESP_ERR_INVALID_ARG);
+    char oversized_payload[1025] = {0};
+    assert(greenhouse_telemetry_parse_ack(oversized_payload, sizeof(oversized_payload),
+                                          &ack) == ESP_ERR_INVALID_ARG);
+}
+
+static void test_ack_transaction_state(void)
+{
+    const char done_json[] =
+        "{\"version\":1,\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DONE\"}";
+    const char unrelated_json[] =
+        "{\"version\":1,\"recordedAt\":\"2026-12-11T00:00:01.000Z\",\"outcome\":\"DONE\"}";
+    greenhouse_telemetry_ack_message_t done;
+    greenhouse_telemetry_ack_message_t unrelated;
+    greenhouse_telemetry_transaction_t transaction = {0};
+    assert(greenhouse_telemetry_parse_ack(done_json, strlen(done_json), &done) == ESP_OK);
+    assert(greenhouse_telemetry_parse_ack(unrelated_json, strlen(unrelated_json), &unrelated) == ESP_OK);
+
+    assert(greenhouse_telemetry_transaction_begin(&transaction, VALID_TIMESTAMP) == ESP_OK);
+    assert(greenhouse_telemetry_transaction_begin(&transaction, VALID_TIMESTAMP) == ESP_ERR_INVALID_STATE);
+    assert(!greenhouse_telemetry_transaction_accept_ack(&transaction, &unrelated));
+    assert(transaction.state == GREENHOUSE_TELEMETRY_WAITING_FOR_ACK);
+    assert(greenhouse_telemetry_transaction_accept_ack(&transaction, &done));
+    assert(transaction.state == GREENHOUSE_TELEMETRY_ACK_COMPLETED_DONE);
+    assert(!greenhouse_telemetry_transaction_accept_ack(&transaction, &done));
+    assert(!greenhouse_telemetry_transaction_end(
+        &transaction, GREENHOUSE_TELEMETRY_ACK_TIMED_OUT));
+
+    greenhouse_telemetry_ack_message_t invalid_outcome = done;
+    invalid_outcome.outcome = (greenhouse_telemetry_ack_t)99;
+    assert(greenhouse_telemetry_transaction_begin(&transaction, VALID_TIMESTAMP) == ESP_OK);
+    assert(!greenhouse_telemetry_transaction_accept_ack(&transaction, &invalid_outcome));
+    assert(transaction.state == GREENHOUSE_TELEMETRY_WAITING_FOR_ACK);
+    greenhouse_telemetry_ack_message_t invalid_timestamp = done;
+    memcpy(invalid_timestamp.recorded_at, "invalid", sizeof("invalid"));
+    assert(!greenhouse_telemetry_transaction_accept_ack(&transaction, &invalid_timestamp));
+
+    assert(greenhouse_telemetry_transaction_end(&transaction, GREENHOUSE_TELEMETRY_ACK_TIMED_OUT));
+    assert(transaction.state == GREENHOUSE_TELEMETRY_ACK_TIMED_OUT);
+    assert(!greenhouse_telemetry_transaction_accept_ack(&transaction, &done));
+
+    assert(greenhouse_telemetry_transaction_begin(&transaction, VALID_TIMESTAMP) == ESP_OK);
+    assert(greenhouse_telemetry_transaction_end(&transaction, GREENHOUSE_TELEMETRY_ACK_DISCONNECTED));
+    assert(transaction.state == GREENHOUSE_TELEMETRY_ACK_DISCONNECTED);
+    assert(!greenhouse_telemetry_transaction_end(&transaction, GREENHOUSE_TELEMETRY_ACK_TIMED_OUT));
+    assert(greenhouse_telemetry_transaction_begin(&transaction, "invalid") == ESP_ERR_INVALID_ARG);
 }
 
 static void test_reconnect_backoff(void)
@@ -157,7 +233,8 @@ int main(void)
     test_validation_message();
     test_batch_packet();
     test_terminal_ack_parser();
+    test_ack_transaction_state();
     test_reconnect_backoff();
-    puts("PASS: timestamp, validation, batch, ACK, and reconnect backoff tests");
+    puts("PASS: timestamp, validation, batch, JSON ACK, correlation, timeout, disconnect, and reconnect tests");
     return 0;
 }
