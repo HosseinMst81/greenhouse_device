@@ -60,35 +60,33 @@ health diagnostic; normal telemetry no longer uses HTTP POST.
 
 ## Flash and partition configuration
 
-The physical board is 4 MB, but the checked-in local `sdkconfig` currently
-selects 2 MB flash and the standard 1 MB single-app partition. The current
-MQTT/TLS image is approximately 1.04 MB, leaving only about 7.8 KB (1%) in that
-partition. This is too little headroom for a reliable follow-on firmware build.
+The physical board is 4 MB. The checked-in defaults select 4 MB flash and the
+1.5 MB single-app partition. An isolated ESP-IDF 6.1.1 build using those
+settings produced a 1,046,384-byte application image. The `factory` partition
+is 1,536,000 bytes, leaving 489,616 bytes (about 31.9%) free.
 
 `sdkconfig.defaults` now selects the actual 4 MB flash size and ESP-IDF's
 1.5 MB single-app partition. Existing local `sdkconfig` values take precedence
 until changed. In `idf.py menuconfig`, set **Serial flasher config → Flash size**
 to **4 MB** and **Partition Table → Single factory app (large)**, save, then
-rebuild. The partition change is justified by the measured application size
-and the board's 4 MB flash. The isolated 4 MB build produced a 1,046,384-byte
-image with 32% free in the 1.5 MB application partition. It retains the
-single-app/no-OTA layout.
+rebuild. The layout retains the single-app/no-OTA design.
 
 ## Build and physical verification
 
 From macOS, configure the local values first, then build and flash:
 
 ```bash
-cd /Users/mcb/Documents/projects/smart-greenhouse-embeded/greenhouse_device
+cd /path/to/greenhouse_device
 source "$HOME/.espressif/tools/activate_idf_v6.1.1.sh"
 idf.py menuconfig
 idf.py build
-idf.py -p /dev/cu.usbserial-10 flash monitor
+tests/host/run.sh
+idf.py -p /dev/cu.usbserial-XXXX flash monitor
 ```
 
-Use the actual serial device path if it differs. The Product Owner must perform
-the physical flash and serial check; compilation and host tests do not prove
-that the board, broker, or Backend accepted the flow.
+Replace `/dev/cu.usbserial-XXXX` with the serial device reported by `ls
+/dev/cu.*`. Compilation and host tests do not prove that the board, broker, or
+Backend accepted the flow.
 
 Run the host-side protocol tests with:
 
@@ -125,22 +123,35 @@ GREENHOUSE_TELEMETRY: Received Backend terminal ACK: DONE
 GREENHOUSE_MAIN: Backend terminal ACK confirmed: DONE
 ```
 
-An MQTT PUBACK is only broker receipt. The firmware currently expects a
-version-1 JSON terminal ACK on the device-specific ACK topic, with integer
-`version`, matching `recordedAt`, and `outcome` equal to `DONE` or `DROP`.
-Optional `reason` is a string and optional `rejected` is an array of objects
-containing `metric` (string), `value` (number), and `reason` (string). A `DONE`
-ACK is the Backend Worker outcome; database persistence still requires
-Backend-side verification.
+The firmware expects the Backend's version-1 JSON terminal ACK on
+`devices/{deviceId}/ack`. For example:
 
-## Protocol item to confirm
+```json
+{
+  "version": 1,
+  "recordedAt": "2026-12-11T00:00:00.000Z",
+  "outcome": "DROP",
+  "reason": "NO_VALID_READINGS",
+  "rejected": [
+    { "metric": "co2_level", "value": 1200, "reason": "OUT_OF_RANGE" }
+  ]
+}
+```
 
-The mission contract specifies the terminal values `DONE` and `DROP` but does
-not include the ACK payload schema. The current implementation and host tests
-use the JSON envelope described above, including `recordedAt` correlation.
-Confirm that exact shape and correlation behavior with the Backend protocol
-owner before the physical end-to-end run; update the parser and tests if the
-Backend emits a different envelope.
+`version`, `recordedAt`, and `outcome` are required. The only accepted outcomes
+are `DONE` and `DROP`. `reason` and `rejected` are optional; when present,
+`rejected` contains objects with string `metric`, numeric `value`, and string
+`reason`. The device-specific topic supplies device identity. Since the ACK has
+no message ID, Firmware correlates it using the packet's exact `recordedAt`
+timestamp and permits only one telemetry packet in flight per device. This
+correlation depends on the Backend echoing the packet timestamp exactly and
+cannot distinguish two packets from the same device with an identical
+timestamp; serializing packets avoids that ambiguity in the current flow.
+
+An MQTT PUBACK confirms broker receipt only. A matching application `DONE` or
+`DROP` is required before Firmware reports the Backend outcome. Verify the
+readings in Backend telemetry history after `DONE`; the application ACK alone
+is not a substitute for checking the target environment's stored data.
 
 Backend activation and persisted readings cannot be verified from this firmware
 repository. No physical ESP32 test has been performed by this implementation.
