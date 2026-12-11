@@ -1,18 +1,33 @@
 # Greenhouse telemetry component
 
-This component submits the three fixed integration-test measurements to
-`POST /api/v1/measurements`, one request at a time. It validates each metric
-against the supplied registry range, builds the single-measurement JSON body,
-and reports each HTTP result. HTTP 202 means accepted for processing; it does
-not establish database persistence.
+This component validates metric names and values, serializes one version-1 batch
+packet, publishes it to `devices/{deviceId}/telemetry` with QoS 1, and waits for
+the terminal Backend acknowledgement on `devices/{deviceId}/ack`.
 
-## Local API key configuration
+The initial test packet contains the three explicitly simulated readings:
 
-Run `idf.py menuconfig`, open **Greenhouse Telemetry Configuration**, and set
-**Device API key** to the device's API key. The value is stored in the local,
-Git-ignored `sdkconfig` file and is passed only in the `X-API-Key` request
-header. Do not commit `sdkconfig`, paste the key into source files, or share
-configuration dumps or logs containing it. The firmware never logs the key.
+| Metric | Value | Unit |
+| --- | ---: | --- |
+| `temp_ambient_1` | 24.5 | celsius |
+| `humidity_ambient_1` | 90 | percent |
+| `co2_level` | 1200 | ppm |
 
-The SNTP server and synchronization timeout are configurable under
-**Greenhouse Time Configuration**. The default server is `pool.ntp.org`.
+The packet builder enforces 1–32 readings, unique syntactically valid metric
+identifiers, finite values, a valid UTC timestamp, and a maximum serialized
+size of 16 KiB. Backend metric-registry validation remains authoritative because
+the registry is outside this firmware repository. It does not read physical
+sensors or schedule periodic transmission.
+
+The broker PUBACK confirms receipt by the MQTT broker. Only the terminal
+application ACK indicates the Backend Worker reached `DONE` or `DROP`.
+
+## ACK wire format
+
+The commissioning brief names the terminal outcomes `DONE` and `DROP` but does
+not include the actual ACK payload schema. The current parser therefore accepts
+only the exact four-byte payloads `DONE` and `DROP`, with no JSON fields or
+additional framing. Confirm this wire representation against the Backend
+protocol before the physical end-to-end test.
+
+Configure the ACK timeout under **Greenhouse Telemetry Configuration** in
+`idf.py menuconfig`.
