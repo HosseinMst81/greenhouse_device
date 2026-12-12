@@ -2,6 +2,7 @@ idf_component_register(
     SRCS
         "greenhouse_telemetry.c"
         "greenhouse_telemetry_protocol.c"
+        "greenhouse_telemetry_delivery_policy.c"
         "greenhouse_telemetry_journal.c"
         "greenhouse_telemetry_queue.c"
     INCLUDE_DIRS "include"

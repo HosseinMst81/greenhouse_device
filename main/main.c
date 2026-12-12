@@ -38,6 +38,11 @@ void app_main(void)
     if (time_error != ESP_OK) {
         ESP_LOGW(TAG, "UTC time synchronization failed; queued telemetry remains paused until trusted time is available: %s",
                  esp_err_to_name(time_error));
+        const esp_err_t retry_error = greenhouse_time_start_sync_retry_task();
+        if (retry_error != ESP_OK) {
+            ESP_LOGE(TAG, "Unable to start runtime SNTP retry task: %s (0x%x)",
+                     esp_err_to_name(retry_error), (unsigned int)retry_error);
+        }
     }
 
     if (time_error == ESP_OK && wifi_error == ESP_OK) {

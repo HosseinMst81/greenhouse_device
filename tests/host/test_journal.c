@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "greenhouse_telemetry_journal.h"
+#include "greenhouse_telemetry_delivery_policy.h"
 
 #define FLASH_SIZE (0x270000U)
 #define SECTOR_SIZE 4096U
@@ -16,6 +17,29 @@ typedef struct {
     size_t partial_write_bytes;
     size_t partial_erase_bytes;
 } fake_flash_t;
+
+static greenhouse_telemetry_journal_t *s_offline_expiry_journal;
+static uint64_t s_offline_expiry_now;
+static esp_err_t s_offline_expiry_mqtt_result;
+static unsigned int s_offline_expiry_mqtt_calls;
+
+static esp_err_t offline_expiry_get_time(uint64_t *now_utc_milliseconds)
+{
+    *now_utc_milliseconds = s_offline_expiry_now;
+    return ESP_OK;
+}
+
+static esp_err_t offline_expiry_commit(uint64_t now_utc_milliseconds, size_t *expired_count)
+{
+    return greenhouse_telemetry_journal_expire(
+        s_offline_expiry_journal, now_utc_milliseconds, expired_count);
+}
+
+static esp_err_t offline_expiry_mqtt_ready(void)
+{
+    s_offline_expiry_mqtt_calls++;
+    return s_offline_expiry_mqtt_result;
+}
 
 static bool should_fail(fake_flash_t *flash)
 {
@@ -285,8 +309,15 @@ static void test_fixed_expiration_survives_reboot_and_terminal_commit(void)
     size_t expired = 0;
     assert(greenhouse_telemetry_journal_expire(journal, fixed_deadline - 1U, &expired) == ESP_OK);
     assert(expired == 0);
-    assert(greenhouse_telemetry_journal_expire(journal, fixed_deadline, &expired) == ESP_OK);
+    s_offline_expiry_journal = journal;
+    s_offline_expiry_now = fixed_deadline;
+    s_offline_expiry_mqtt_result = ESP_ERR_INVALID_STATE;
+    s_offline_expiry_mqtt_calls = 0;
+    assert(greenhouse_telemetry_prepare_delivery_cycle(
+        offline_expiry_get_time, offline_expiry_commit, offline_expiry_mqtt_ready,
+        &expired) == ESP_OK);
     assert(expired == 1);
+    assert(s_offline_expiry_mqtt_calls == 0);
     assert(greenhouse_telemetry_journal_next_pending(journal, &pending) == ESP_OK);
     assert(pending.record_id == later_id);
     flash->fail_operation = flash->operation_count + 1;
@@ -322,6 +353,16 @@ static void test_fixed_expiration_survives_reboot_and_terminal_commit(void)
     assert(pending.record_id == later_id);
     assert(greenhouse_telemetry_journal_read_payload(journal, id,
         unchanged_payload, sizeof(unchanged_payload), NULL) == ESP_ERR_NOT_FOUND);
+    /* Expiration and compaction completed offline; reconnect cannot restore the retired packet. */
+    s_offline_expiry_journal = journal;
+    s_offline_expiry_mqtt_result = ESP_OK;
+    assert(greenhouse_telemetry_prepare_delivery_cycle(
+        offline_expiry_get_time, offline_expiry_commit, offline_expiry_mqtt_ready,
+        &expired) == ESP_OK);
+    assert(expired == 0 && s_offline_expiry_mqtt_calls == 1);
+    assert(greenhouse_telemetry_journal_next_pending(journal, &pending) == ESP_OK);
+    assert(pending.record_id == later_id);
+    s_offline_expiry_journal = NULL;
     free(journal);
     free(flash);
 }

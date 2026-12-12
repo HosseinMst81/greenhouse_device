@@ -20,9 +20,11 @@ cc -std=c11 -Wall -Wextra -Werror \
     -I"$repo_root/components/greenhouse_validation/include" \
     "$repo_root/tests/host/test_protocol.c" \
     "$repo_root/components/greenhouse_time/greenhouse_time_format.c" \
+    "$repo_root/components/greenhouse_time/greenhouse_time_retry.c" \
     "$cjson_dir/cJSON.c" \
     "$repo_root/components/greenhouse_mqtt/greenhouse_mqtt_backoff.c" \
     "$repo_root/components/greenhouse_telemetry/greenhouse_telemetry_protocol.c" \
+    "$repo_root/components/greenhouse_telemetry/greenhouse_telemetry_delivery_policy.c" \
     "$repo_root/components/greenhouse_validation/greenhouse_validation_protocol.c" \
     -lm -o "$binary_path"
 
@@ -37,6 +39,7 @@ cc -std=c11 -Wall -Wextra -Werror \
     "$repo_root/tests/host/test_journal.c" \
     "$repo_root/components/greenhouse_telemetry/greenhouse_telemetry_journal.c" \
     "$repo_root/components/greenhouse_telemetry/greenhouse_telemetry_protocol.c" \
+    "$repo_root/components/greenhouse_telemetry/greenhouse_telemetry_delivery_policy.c" \
     "$cjson_dir/cJSON.c" \
     "$repo_root/components/greenhouse_time/greenhouse_time_format.c" \
     -lm -o "$journal_binary_path"

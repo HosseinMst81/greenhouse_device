@@ -18,15 +18,24 @@ The telemetry component separates three responsibilities:
   partition through Wear Levelling and serializes access with a mutex.
 
 `greenhouse_telemetry.c` owns the background delivery task and the bounded
-FreeRTOS ACK handoff queue. MQTT callbacks copy incoming topic and payload bytes
-into owned storage; parsing and flash updates happen in the delivery task.
+FreeRTOS ACK handoff queue. Each cycle checks trusted UTC and commits all due
+`EXPIRED` events before checking MQTT connectivity or ACK subscription
+readiness. MQTT callbacks copy incoming topic and payload bytes into owned
+storage; parsing and flash updates happen in the delivery task.
+
+If the initial SNTP attempt fails, `greenhouse_time` starts a background retry
+task. It retries after 5, 10, 20, 40, 80, 160 and then 300 seconds between
+failures, remaining at the five-minute ceiling until synchronization succeeds.
+The successful retry sets the current-boot UTC trust flag used by telemetry,
+so expiration and delivery resume without reboot. The flag is reset on reboot;
+an unsynchronized clock is never used to expire or publish queued records.
 
 ### Component architecture
 
 ```mermaid
 flowchart TD
     APP[app_main] --> WIFI[Wi-Fi station]
-    APP --> TIME[SNTP / UTC time]
+    APP --> TIME[SNTP / UTC time and bounded runtime retry]
     APP --> MQTT[MQTT transport and TLS]
     APP --> TEL[Telemetry service]
     SENSOR[Future physical sensor task] --> API[submit_batch API]
@@ -39,7 +48,8 @@ flowchart TD
     MQTT --> CALLBACK[MQTT event callback]
     CALLBACK --> HANDOFF[Bounded ACK handoff queue]
     HANDOFF --> TEL
-    TEL --> MQTT
+    TEL --> EXPIRE[Trusted UTC expiry check]
+    EXPIRE --> MQTT
 ```
 
 ### Persistent queue architecture
@@ -90,11 +100,14 @@ sequenceDiagram
     participant Device as Delivery task
     participant Broker as MQTT broker
     participant Backend as Backend worker
-    Sensor->>Device: Submit readings and UTC time
-    Device->>Device: Generate UUIDv4 and serialize v2 packet
-    Device->>Device: Set expiresAt = recordedAt + 24 hours
+    Sensor->>Device: Submit readings and UTC sample timestamp
+    Device->>Device: Generate UUIDv4 and serialize immutable v2 packet
+    Device->>Device: Persist expiresAt = recordedAt + 24 hours
     Device->>Queue: Commit packet, messageId, expiresAt and CRC
     Queue-->>Device: Durable record ID
+    Device->>Device: Read trusted UTC and commit due EXPIRED events
+    Note over Device: Runs even while Wi-Fi or MQTT is disconnected
+    Device->>Device: Check MQTT connection and ACK SUBACK readiness
     Device->>Broker: Subscribe device ACK topic at QoS 1
     Broker-->>Device: Successful SUBACK granting QoS 1
     Device->>Broker: Publish persisted bytes at QoS 1
@@ -104,6 +117,7 @@ sequenceDiagram
     Backend-->>Broker: Terminal ACK with same messageId
     Broker-->>Device: Deliver device-specific terminal ACK
     Device->>Queue: Commit DONE or DROP terminal event
+    Note over Device,Queue: The expiry check runs before MQTT readiness on every delivery cycle
 ```
 
 ### Boot recovery lifecycle
@@ -202,8 +216,14 @@ reconnect policy (5 attempts by default, 1–16 seconds plus jitter). The
 application processes one telemetry packet at a time until a terminal ACK, expiry,
 or retry condition is committed. Retry/backoff uses monotonic FreeRTOS ticks. TTL
 decisions use UTC epoch milliseconds only after SNTP has succeeded during the
-current boot. After reboot, delivery and expiration remain paused until trusted
-UTC time is synchronized; the persisted sample-based deadline is never reset.
+current boot. The delivery task checks and commits expiration before it checks
+MQTT connectivity or ACK subscription readiness, so offline records still
+expire and become reclaimable while the broker is unavailable. Journal compaction
+reclaims terminal records as space is needed. After reboot, delivery and
+expiration remain paused until trusted UTC time is synchronized; the persisted
+sample-based deadline is never reset. A failed initial SNTP attempt is retried
+in the background with bounded exponential delays from 5 seconds to 5 minutes;
+successful synchronization automatically releases the telemetry time gate.
 
 ## MQTT and Backend contract
 

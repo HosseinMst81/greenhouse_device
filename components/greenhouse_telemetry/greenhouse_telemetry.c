@@ -12,6 +12,7 @@
 #include "freertos/task.h"
 #include "greenhouse_mqtt.h"
 #include "greenhouse_telemetry_queue.h"
+#include "greenhouse_telemetry_delivery_policy.h"
 #include "greenhouse_time.h"
 
 #define TELEMETRY_MAX_PACKET_SIZE GREENHOUSE_TELEMETRY_QUEUE_MAX_PACKET_SIZE
@@ -138,6 +139,17 @@ static esp_err_t ensure_mqtt_ready(void)
     return error;
 }
 
+static esp_err_t get_delivery_utc(uint64_t *now_utc_milliseconds)
+{
+    return greenhouse_time_get_trusted_utc_milliseconds(now_utc_milliseconds);
+}
+
+static esp_err_t expire_delivery_queue(uint64_t now_utc_milliseconds,
+                                       size_t *expired_count)
+{
+    return greenhouse_telemetry_queue_expire(now_utc_milliseconds, expired_count);
+}
+
 static void schedule_retry(const greenhouse_telemetry_queue_record_t *record)
 {
     const uint32_t delay_ms = greenhouse_mqtt_reconnect_delay_ms(
@@ -231,29 +243,29 @@ static void telemetry_delivery_task(void *argument)
     }
 
     for (;;) {
-        esp_err_t error = ensure_mqtt_ready();
-        if (error != ESP_OK) {
-            vTaskDelay(pdMS_TO_TICKS(1000));
-            continue;
-        }
-
         uint64_t now_utc_milliseconds = 0;
-        error = greenhouse_time_get_trusted_utc_milliseconds(&now_utc_milliseconds);
-        if (error != ESP_OK) {
+        size_t expired_count = 0;
+        esp_err_t error = greenhouse_telemetry_prepare_delivery_cycle(
+            get_delivery_utc, expire_delivery_queue, ensure_mqtt_ready, &expired_count);
+        if (error == ESP_ERR_INVALID_STATE) {
             ESP_LOGW(TAG, "Telemetry delivery paused until trusted UTC time is synchronized");
             vTaskDelay(pdMS_TO_TICKS(1000));
             continue;
         }
-        size_t expired_count = 0;
-        error = greenhouse_telemetry_queue_expire(now_utc_milliseconds, &expired_count);
         if (error != ESP_OK) {
-            ESP_LOGE(TAG, "Unable to commit telemetry expiration: %s", esp_err_to_name(error));
+            ESP_LOGW(TAG, "Telemetry delivery cycle is waiting for storage or MQTT readiness: %s",
+                     esp_err_to_name(error));
             vTaskDelay(pdMS_TO_TICKS(1000));
             continue;
         }
         if (expired_count > 0) {
             ESP_LOGI(TAG, "Expired %u telemetry packet(s) by their original sample deadline",
                      (unsigned int)expired_count);
+            continue;
+        }
+        error = greenhouse_time_get_trusted_utc_milliseconds(&now_utc_milliseconds);
+        if (error != ESP_OK) {
+            vTaskDelay(pdMS_TO_TICKS(1000));
             continue;
         }
 

@@ -82,7 +82,7 @@ verification must remain enabled.
 The MQTT component owns transport lifecycle and QoS acknowledgements. The
 validation component owns the commissioning message and expected session
 transition. The telemetry component owns packet validation, persistent queue
-state, retries, ACK correlation and dead-letter handling.
+state, retries, ACK correlation and terminal `DONE`/`DROP`/`EXPIRED` handling.
 
 ## Telemetry wire contract
 
@@ -111,13 +111,15 @@ timestamp is validated but never used as an identity.
 
 Every new batch gets a new UUIDv4 before it is persisted. All retries preserve
 the original packet bytes, including `messageId`, timestamp and readings. The
-journal format was upgraded to v2; existing v1 journal banks fail closed and
-must be drained against the old Backend or preserved for controlled review
-before a firmware upgrade. See the [Backend Protocol v2 contract](https://github.com/HosseinMst81/Smart-Greenhouse-Platform-/blob/integration/backend/doc/Telemetry-Protocol-v2.md).
+journal format is v3; existing v2 journal banks fail closed and must be drained
+with the previous firmware or preserved for controlled review before a firmware
+upgrade. See the [Backend Protocol v2 contract](https://github.com/HosseinMst81/Smart-Greenhouse-Platform-/blob/integration/backend/doc/Telemetry-Protocol-v2.md).
 
 A broker PUBACK confirms broker receipt only. The firmware waits for the
 matching application-level `DONE` or `DROP` before committing a terminal queue
-state. `DONE` is completed; `DROP` is retained in the local dead-letter queue.
+state. `DONE` completes the record; `DROP` retires it with only its bounded
+reason code retained. Both are reclaimable during journal compaction. The device
+also commits `EXPIRED` when the persisted sample-based 24-hour deadline passes.
 
 ## Build and flash
 

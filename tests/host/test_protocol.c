@@ -7,9 +7,119 @@
 #include "greenhouse_time.h"
 #include "greenhouse_validation.h"
 #include "greenhouse_mqtt.h"
+#include "greenhouse_telemetry_delivery_policy.h"
 
 static const char *VALID_TIMESTAMP = "2026-12-11T00:00:00.000Z";
 static const char *VALID_MESSAGE_ID = "550e8400-e29b-41d4-a716-446655440000";
+
+typedef struct {
+    unsigned int attempts;
+    uint32_t delays[16];
+    size_t delay_count;
+    unsigned int succeed_on_attempt;
+} fake_time_retry_t;
+
+static esp_err_t fake_time_sync_attempt(void *context)
+{
+    fake_time_retry_t *fake = context;
+    fake->attempts++;
+    return fake->attempts >= fake->succeed_on_attempt ? ESP_OK : ESP_FAIL;
+}
+
+static void fake_time_retry_delay(uint32_t delay_ms, void *context)
+{
+    fake_time_retry_t *fake = context;
+    assert(fake->delay_count < sizeof(fake->delays) / sizeof(fake->delays[0]));
+    fake->delays[fake->delay_count++] = delay_ms;
+}
+
+typedef struct {
+    char order[8];
+    size_t order_length;
+    uint64_t now_utc_milliseconds;
+    size_t expired_count;
+    esp_err_t time_error;
+    esp_err_t expire_error;
+    esp_err_t mqtt_error;
+    unsigned int mqtt_calls;
+} fake_delivery_cycle_t;
+
+static fake_delivery_cycle_t s_fake_delivery_cycle;
+
+static void record_delivery_step(fake_delivery_cycle_t *fake, char step)
+{
+    assert(fake->order_length < sizeof(fake->order));
+    fake->order[fake->order_length++] = step;
+}
+
+static esp_err_t fake_delivery_get_time(uint64_t *now_utc_milliseconds)
+{
+    record_delivery_step(&s_fake_delivery_cycle, 'T');
+    if (s_fake_delivery_cycle.time_error != ESP_OK) return s_fake_delivery_cycle.time_error;
+    *now_utc_milliseconds = s_fake_delivery_cycle.now_utc_milliseconds;
+    return ESP_OK;
+}
+
+static esp_err_t fake_delivery_expire(uint64_t now_utc_milliseconds, size_t *expired_count)
+{
+    (void)now_utc_milliseconds;
+    record_delivery_step(&s_fake_delivery_cycle, 'E');
+    if (s_fake_delivery_cycle.expire_error != ESP_OK) return s_fake_delivery_cycle.expire_error;
+    *expired_count = s_fake_delivery_cycle.expired_count;
+    return ESP_OK;
+}
+
+static esp_err_t fake_delivery_mqtt_ready(void)
+{
+    record_delivery_step(&s_fake_delivery_cycle, 'M');
+    s_fake_delivery_cycle.mqtt_calls++;
+    return s_fake_delivery_cycle.mqtt_error;
+}
+
+static void test_runtime_sntp_retry_policy(void)
+{
+    /* The main startup attempt already failed before the retry worker starts. */
+    fake_time_retry_t retry = {.attempts = 1, .succeed_on_attempt = 2};
+    greenhouse_time_retry_until_synced(fake_time_sync_attempt, fake_time_retry_delay, &retry);
+    assert(retry.attempts == 2);
+    assert(retry.delay_count == 1 && retry.delays[0] == 5000);
+
+    retry = (fake_time_retry_t){.attempts = 1, .succeed_on_attempt = 10};
+    greenhouse_time_retry_until_synced(fake_time_sync_attempt, fake_time_retry_delay, &retry);
+    assert(retry.attempts == 10 && retry.delay_count == 9);
+    assert(retry.delays[0] == 5000);
+    assert(retry.delays[1] == 10000);
+    assert(retry.delays[2] == 20000);
+    assert(retry.delays[3] == 40000);
+    assert(retry.delays[4] == 80000);
+    assert(retry.delays[5] == 160000);
+    assert(retry.delays[6] == 300000);
+    assert(retry.delays[7] == 300000 && retry.delays[8] == 300000);
+}
+
+static void test_delivery_cycle_runs_expiration_before_mqtt(void)
+{
+    size_t expired_count = 0;
+    s_fake_delivery_cycle = (fake_delivery_cycle_t){.time_error = ESP_ERR_INVALID_STATE};
+    assert(greenhouse_telemetry_prepare_delivery_cycle(fake_delivery_get_time,
+        fake_delivery_expire, fake_delivery_mqtt_ready, &expired_count) == ESP_ERR_INVALID_STATE);
+    assert(strcmp(s_fake_delivery_cycle.order, "T") == 0);
+    assert(s_fake_delivery_cycle.mqtt_calls == 0);
+
+    s_fake_delivery_cycle = (fake_delivery_cycle_t){.expired_count = 2};
+    assert(greenhouse_telemetry_prepare_delivery_cycle(fake_delivery_get_time,
+        fake_delivery_expire, fake_delivery_mqtt_ready, &expired_count) == ESP_OK);
+    assert(expired_count == 2);
+    assert(strcmp(s_fake_delivery_cycle.order, "TE") == 0);
+    assert(s_fake_delivery_cycle.mqtt_calls == 0);
+
+    /* Offline expiry is committed before the disconnected MQTT check is attempted. */
+    s_fake_delivery_cycle = (fake_delivery_cycle_t){.mqtt_error = ESP_ERR_INVALID_STATE};
+    assert(greenhouse_telemetry_prepare_delivery_cycle(fake_delivery_get_time,
+        fake_delivery_expire, fake_delivery_mqtt_ready, &expired_count) == ESP_ERR_INVALID_STATE);
+    assert(strcmp(s_fake_delivery_cycle.order, "TEM") == 0);
+    assert(s_fake_delivery_cycle.mqtt_calls == 1);
+}
 
 static void test_timestamp_validation(void)
 {
@@ -332,12 +442,14 @@ static void test_durable_record_lifecycle(void)
 int main(void)
 {
     test_timestamp_validation();
+    test_runtime_sntp_retry_policy();
+    test_delivery_cycle_runs_expiration_before_mqtt();
     test_validation_message();
     test_batch_packet();
     test_terminal_ack_parser();
     test_ack_transaction_state();
     test_reconnect_backoff();
     test_durable_record_lifecycle();
-    puts("PASS: timestamp, validation, batch, JSON ACK, correlation, timeout, disconnect, reconnect, and durable lifecycle tests");
+    puts("PASS: runtime SNTP retry, expiration-before-MQTT ordering, timestamp, validation, batch, ACK, reconnect, and lifecycle tests");
     return 0;
 }

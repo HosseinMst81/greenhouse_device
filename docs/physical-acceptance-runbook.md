@@ -49,8 +49,8 @@ python -m esptool --port /dev/cu.usbserial-XXXX flash-id
 Confirm the detected chip is ESP32-D0WD-V3 revision v3.1 and Flash is at least
 4 MiB. Record the board vendor/model and revision from its own label or
 schematic. Preserve a backup of any telemetry partition that may contain
-valuable records before installing a firmware with journal format v2; format-v1
-banks are intentionally not erased or migrated by this firmware.
+valuable records before installing a firmware with journal format v3; existing
+v2 banks are intentionally not erased or migrated by this firmware.
 
 Do not connect sensors until their model, operating voltage, interface, pinout,
 pull-ups and power requirements are documented. Do not use the simulated test
@@ -135,17 +135,19 @@ each case and record serial logs plus Backend receipt/measurement evidence.
 
 | Scenario | Procedure | Required result |
 | --- | --- | --- |
+| SNTP unavailable at startup | Block DNS or outbound UDP/123 during startup, then restore it | Background retries follow the bounded 5-second-to-5-minute backoff; trusted UTC becomes available without reboot |
 | Wi-Fi loss | Disconnect the access point while samples are submitted | New records remain committed; no existing pending record is overwritten |
 | Broker loss | Stop/restrict the broker, submit samples, then restore it | Reconnect and retry preserve the original packet bytes and `messageId` |
+| Expiry while broker is offline | Keep trusted UTC synchronized, disconnect the broker through a packet's 24-hour deadline, then restore it | Packet becomes terminal `EXPIRED` while disconnected, is reclaimed by compaction, and is never published after reconnect |
 | Backend ACK delay | Allow broker PUBACK but delay/drop the terminal ACK | Record remains pending after PUBACK; retry reuses the same `messageId` |
 | DONE | Deliver a matching v2 `DONE` | Completion transition is committed before record reclamation |
-| DROP | Deliver a matching v2 `DROP` with packet and per-reading reasons | Dead-letter state and the complete ACK JSON remain readable after reboot and compaction |
+| DROP | Deliver a matching v2 `DROP` with packet and per-reading reasons | Terminal `DROPPED` state and bounded reason survive reboot; record is reclaimable during compaction; raw ACK JSON is not retained |
 | Wrong messageId | Deliver a valid ACK for a different UUIDv4 | Current record remains pending |
 | Duplicate ACK | Deliver the same terminal ACK twice | First terminal transition wins; duplicate does not corrupt queue state |
 | Malformed ACK | Send invalid JSON, unsupported version, unknown fields or invalid rejection enums | ACK is ignored; record remains pending |
 | Reboot | Reset with a packet pending after PUBACK | Journal recovers and retries the exact original serialized packet |
 | Interrupted append | Cut power during record and state-event writes | Only fully committed, CRC-valid events are recovered |
-| Interrupted compaction | Cut power before and after new-bank commit | Either old or new committed bank is selected; pending and dead-letter records survive |
+| Interrupted compaction | Cut power before and after new-bank commit | Either old or new committed bank is selected; active pending records survive and terminal records remain retired |
 | Queue full | Fill the journal to its byte or record limit | New submission returns an explicit capacity error; pending data remains intact |
 
 Use a controllable power supply for power interruption. Do not simulate power

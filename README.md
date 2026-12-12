@@ -37,9 +37,9 @@ flowchart TD
     B --> C[Mount telemetry flash partition and recover journal]
     C --> D[Start Wi-Fi station and acquire IP]
     D --> E[Synchronize UTC clock with SNTP]
-    E --> F{Wi-Fi and time available?}
+    E --> F{Initial SNTP synchronized?}
     F -->|Yes| G[HTTP GET /livez diagnostic]
-    F -->|No| H[Continue with offline queue behavior]
+    F -->|No| H[Start background SNTP retry]
     G --> I[Start MQTT TLS session]
     H --> I
     I --> J{MQTT connected?}
@@ -49,24 +49,28 @@ flowchart TD
     J -->|No| N[Delivery task waits and retries]
     M --> O[Start telemetry delivery task]
     N --> O
-    O --> P[Subscribe to device ACK topic; require SUBACK]
-    P --> Q[Read oldest pending immutable journal record]
-    Q --> R[Publish telemetry at QoS 1]
-    R --> S[Wait for broker PUBACK]
-    S --> T[Wait for matching Backend DONE or DROP]
-    T -->|DONE| U[Commit completed state]
-    T -->|DROP| V[Commit dead-letter state and reason]
-    T -->|Timeout / disconnect| W[Commit retry state and back off]
-    W --> P
-    U --> Q
-    V --> Q
-    X[Application sensor task / future integration] --> Y[greenhouse_telemetry_submit_batch]
-    Y --> Z[Validate, serialize and persist packet]
-    Z --> Q
+    O --> P[Read trusted UTC and durably expire overdue packets]
+    P --> Q{Any packets expired?}
+    Q -->|Yes| P
+    Q -->|No| R[Check MQTT connection and ACK subscription]
+    R --> S[Subscribe to device ACK topic; require SUBACK]
+    S --> T[Read oldest pending immutable journal record]
+    T --> U[Publish telemetry at QoS 1]
+    U --> V[Wait for broker PUBACK]
+    V --> W[Wait for matching Backend DONE or DROP]
+    W -->|DONE| X[Commit completed state]
+    W -->|DROP| Y[Commit terminal dropped state and bounded reason]
+    W -->|Timeout / disconnect| Z[Commit retry state and back off]
+    Z --> P
+    X --> P
+    Y --> P
+    SENSOR[Application sensor task / future integration] --> SUBMIT[greenhouse_telemetry_submit_batch]
+    SUBMIT --> VALIDATE[Validate, serialize and persist packet]
+    VALIDATE --> P
 ```
 
 `PUBACK` means the MQTT broker accepted the QoS 1 publish. Only the matching
-application-level Backend outcome completes or dead-letters a record. The
+application-level Backend outcome completes or terminally drops a record. The
 delivery task processes one application packet at a time and correlates terminal
 Backend ACKs using the immutable UUIDv4 `messageId` stored with each packet.
 
@@ -76,7 +80,7 @@ Backend ACKs using the immutable UUIDv4 `messageId` stored with each packet.
 | --- | --- |
 | `main/main.c` | Firmware startup and component orchestration |
 | `components/greenhouse_wifi/` | Wi-Fi station lifecycle and IP events |
-| `components/greenhouse_time/` | SNTP synchronization and UTC timestamps |
+| `components/greenhouse_time/` | SNTP synchronization, bounded runtime retry and trusted UTC timestamps |
 | `components/greenhouse_http/` | HTTP health diagnostic (`GET /livez`) |
 | `components/greenhouse_mqtt/` | MQTT/TLS transport, QoS acknowledgements, subscriptions and reconnect |
 | `components/greenhouse_validation/` | Backend connectivity validation message and session transition |
@@ -196,11 +200,18 @@ has been validated and committed to the local queue; background delivery then
 handles MQTT and Backend acknowledgements.
 
 The queue retains the original serialized packet for retries, recovers records
-after reboot, and stores Backend `DROP` outcomes in dead-letter state. Its
-current limits are 64 record slots and 16 KiB per serialized packet, further
-bounded by the dedicated flash partition. Queue-full and flash errors are
-reported to the caller and logs; pending records are not overwritten to make
-room for a new sample.
+after reboot, and stores Backend `DROP` outcomes as terminal records with only
+their bounded reason code. `DONE`, `DROP`, and `EXPIRED` records are reclaimed
+during journal compaction. Expiration runs whenever trusted UTC is available,
+before the delivery task checks MQTT connectivity. If initial SNTP fails, a
+background task retries at 5, 10, 20, 40, 80, 160 and then 300 second intervals
+until synchronization succeeds. The retry task makes trusted UTC available to
+telemetry without a reboot. Its trust flag is reset on every boot.
+
+The queue's current limits are 64 record slots and 16 KiB per serialized packet,
+further bounded by the dedicated flash partition. Queue-full and flash errors
+are reported to the caller and logs; pending records are not overwritten to
+make room for a new sample.
 
 ## Verification and known gaps
 

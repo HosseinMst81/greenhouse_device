@@ -14,8 +14,10 @@ sampling.
 3. Submit a batch with `greenhouse_telemetry_submit_batch(recorded_at, readings,
    reading_count)`. The packet builder validates and serializes it, then the
    journal commits the exact bytes before the call returns success.
-4. The delivery task waits for MQTT, subscribes to the device ACK topic and
-   requires a successful SUBACK before publishing the oldest pending packet.
+4. On each delivery cycle, the task first reads trusted UTC and durably expires
+   every overdue packet. This runs while Wi-Fi or MQTT is disconnected. It then
+   checks MQTT, subscribes to the device ACK topic and requires a successful
+   SUBACK before publishing the oldest unexpired packet.
 5. It waits for QoS 1 PUBACK and then a matching Backend application ACK. `DONE`
    and `DROP` are committed as terminal outcomes; timeout or disconnect returns
    the record to retry with bounded backoff. Every packet expires 24 hours after
@@ -53,8 +55,11 @@ the raw ACK JSON. ESP-IDF Wear Levelling provides block-device wear distribution
 beneath the journal.
 
 Expiration and publishing require trusted UTC time synchronized by SNTP during
-the current boot. After reboot, packets remain durable and delivery waits until
-time is synchronized. Retry backoff uses monotonic time.
+the current boot. If the initial SNTP attempt fails, the time component retries
+in the background after 5, 10, 20, 40, 80, 160 and then 300 seconds between
+attempts until it succeeds. Telemetry resumes automatically when the retry
+task establishes trusted UTC. After reboot, packets remain durable and delivery
+waits until time is synchronized. Retry backoff uses monotonic time.
 
 ## MQTT and Backend contract
 
