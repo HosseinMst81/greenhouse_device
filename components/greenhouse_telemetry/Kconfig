@@ -8,4 +8,19 @@ menu "Greenhouse Telemetry Configuration"
             Maximum time to wait for the Backend Worker terminal outcome after
             the broker has acknowledged the QoS 1 publish.
 
+    config GREENHOUSE_TELEMETRY_RETRY_BASE_MS
+        int "Telemetry retry base delay (milliseconds)"
+        range 1000 60000
+        default 5000
+
+    config GREENHOUSE_TELEMETRY_RETRY_MAX_MS
+        int "Telemetry retry maximum delay (milliseconds)"
+        range 5000 300000
+        default 60000
+
+    config GREENHOUSE_TELEMETRY_QUEUE_HIGH_WATER
+        int "Telemetry queue high-water warning threshold (records)"
+        range 1 64
+        default 48
+
 endmenu

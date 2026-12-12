@@ -1,10 +1,12 @@
 #include "greenhouse_time.h"
 
 #include <time.h>
+#include <sys/time.h>
 
 #include "esp_log.h"
 #include "esp_netif_sntp.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "lwip/inet.h"
 #include "lwip/netdb.h"
 #include "lwip/sockets.h"
@@ -13,22 +15,95 @@
 #define GREENHOUSE_TIME_MAX_RESOLVED_ADDRESSES 4
 
 static const char *TAG = "GREENHOUSE_TIME";
+static bool s_utc_trusted;
+static bool s_retry_task_started;
+static portMUX_TYPE s_time_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static esp_err_t retry_sync_attempt(void *context)
+{
+    (void)context;
+    const esp_err_t error = greenhouse_time_sync_utc();
+    if (error != ESP_OK) {
+        ESP_LOGW(TAG, "Runtime SNTP retry failed: %s (0x%x)",
+                 esp_err_to_name(error), (unsigned int)error);
+    }
+    return error;
+}
+
+static void retry_sync_delay(uint32_t delay_ms, void *context)
+{
+    (void)context;
+    ESP_LOGI(TAG, "Retrying SNTP synchronization in %lu seconds",
+             (unsigned long)(delay_ms / 1000U));
+    vTaskDelay(pdMS_TO_TICKS(delay_ms));
+}
+
+static void time_sync_retry_task(void *argument)
+{
+    (void)argument;
+    greenhouse_time_retry_until_synced(retry_sync_attempt, retry_sync_delay, NULL);
+    ESP_LOGI(TAG, "Runtime SNTP synchronization recovered; trusted UTC is available");
+    vTaskDelete(NULL);
+}
+
+esp_err_t greenhouse_time_start_sync_retry_task(void)
+{
+    portENTER_CRITICAL(&s_time_mux);
+    if (s_utc_trusted || s_retry_task_started) {
+        portEXIT_CRITICAL(&s_time_mux);
+        return ESP_OK;
+    }
+    s_retry_task_started = true;
+    portEXIT_CRITICAL(&s_time_mux);
+    const BaseType_t created = xTaskCreate(time_sync_retry_task, "sntp_retry", 4096,
+                                           NULL, 4, NULL);
+    if (created != pdPASS) {
+        portENTER_CRITICAL(&s_time_mux);
+        s_retry_task_started = false;
+        portEXIT_CRITICAL(&s_time_mux);
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
+esp_err_t greenhouse_time_get_trusted_utc_milliseconds(uint64_t *milliseconds)
+{
+    if (milliseconds == NULL) return ESP_ERR_INVALID_ARG;
+    portENTER_CRITICAL(&s_time_mux);
+    const bool trusted = s_utc_trusted;
+    portEXIT_CRITICAL(&s_time_mux);
+    if (!trusted) return ESP_ERR_INVALID_STATE;
+    struct timeval now;
+    if (gettimeofday(&now, NULL) != 0 || now.tv_sec < GREENHOUSE_TIME_MIN_VALID_EPOCH) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const uint64_t current_milliseconds = (uint64_t)now.tv_sec * 1000U +
+                                         (uint64_t)now.tv_usec / 1000U;
+    if (!greenhouse_time_utc_epoch_is_trusted(trusted, current_milliseconds)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    *milliseconds = current_milliseconds;
+    return ESP_OK;
+}
 
 esp_err_t greenhouse_time_get_utc_timestamp(char *timestamp, size_t timestamp_size)
 {
     if (timestamp == NULL || timestamp_size < 25) {
         return ESP_ERR_INVALID_ARG;
     }
-    const time_t now = time(NULL);
-    if (now < GREENHOUSE_TIME_MIN_VALID_EPOCH) {
+    struct timeval now;
+    if (gettimeofday(&now, NULL) != 0 || now.tv_sec < GREENHOUSE_TIME_MIN_VALID_EPOCH) {
         ESP_LOGE(TAG, "System clock is not synchronized to a valid UTC time");
         return ESP_ERR_INVALID_STATE;
     }
     struct tm utc_time;
-    if (gmtime_r(&now, &utc_time) == NULL ||
-        strftime(timestamp, timestamp_size, "%Y-%m-%dT%H:%M:%S.000Z", &utc_time) != 24) {
+    if (gmtime_r(&now.tv_sec, &utc_time) == NULL ||
+        strftime(timestamp, timestamp_size, "%Y-%m-%dT%H:%M:%S", &utc_time) != 19) {
         return ESP_ERR_INVALID_SIZE;
     }
+    const int milliseconds = snprintf(timestamp + 19, timestamp_size - 19,
+                                       ".%03ldZ", (long)(now.tv_usec / 1000));
+    if (milliseconds != 5) return ESP_ERR_INVALID_SIZE;
     return greenhouse_time_is_valid_utc_timestamp(timestamp) ? ESP_OK : ESP_ERR_INVALID_STATE;
 }
 
@@ -93,6 +168,9 @@ static void log_clock_time(void)
 
 esp_err_t greenhouse_time_sync_utc(void)
 {
+    portENTER_CRITICAL(&s_time_mux);
+    s_utc_trusted = false;
+    portEXIT_CRITICAL(&s_time_mux);
     const char *server = CONFIG_GREENHOUSE_TIME_SNTP_SERVER;
     if (server[0] == '\0') {
         ESP_LOGE(TAG, "No SNTP server hostname is configured");
@@ -154,6 +232,9 @@ esp_err_t greenhouse_time_sync_utc(void)
     }
 
     ESP_LOGI(TAG, "UTC time synchronized successfully");
+    portENTER_CRITICAL(&s_time_mux);
+    s_utc_trusted = true;
+    portEXIT_CRITICAL(&s_time_mux);
     log_clock_time();
     return ESP_OK;
 }
