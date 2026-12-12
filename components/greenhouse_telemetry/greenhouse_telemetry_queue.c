@@ -56,6 +56,9 @@ esp_err_t greenhouse_telemetry_queue_init(void)
     };
     error = greenhouse_telemetry_journal_init(&s_journal, &io);
     if (error != ESP_OK) {
+        if (error == ESP_ERR_INVALID_STATE) {
+            ESP_LOGE(TAG, "Telemetry journal format is unsupported or corrupt (v2 journals require an explicit drain/backup before v3); partition preserved");
+        }
         ESP_LOGE(TAG, "Persistent telemetry journal recovery failed: %s; partition preserved",
                  esp_err_to_name(error));
         (void)wl_unmount(s_wl_handle);
@@ -64,8 +67,9 @@ esp_err_t greenhouse_telemetry_queue_init(void)
     }
     greenhouse_telemetry_queue_stats_t stats;
     (void)greenhouse_telemetry_journal_stats(&s_journal, &stats);
-    ESP_LOGI(TAG, "Queue recovered: pending=%u dead_letter=%u completed=%u free=%u/%u bytes",
-             (unsigned int)stats.pending_count, (unsigned int)stats.dead_letter_count,
+    ESP_LOGI(TAG, "Queue recovered: pending=%u dropped=%u expired=%u completed=%u free=%u/%u bytes",
+             (unsigned int)stats.pending_count,
+             (unsigned int)stats.dropped_count, (unsigned int)stats.expired_count,
              (unsigned int)stats.completed_count, (unsigned int)stats.free_bytes,
              (unsigned int)stats.capacity_bytes);
     if (stats.recovered_torn_tail) {
@@ -77,11 +81,10 @@ esp_err_t greenhouse_telemetry_queue_init(void)
     if (records != NULL && greenhouse_telemetry_journal_list_records(&s_journal, records,
             GREENHOUSE_TELEMETRY_QUEUE_MAX_RECORDS, &record_count) == ESP_OK) {
         for (size_t index = 0; index < record_count; ++index) {
-            if (records[index].state == GREENHOUSE_TELEMETRY_RECORD_DEAD_LETTER) {
-                ESP_LOGE(TAG, "Dead-letter record recovered: record_id=%llu recordedAt=%s bytes=%u reason=%s",
+            if (records[index].state == GREENHOUSE_TELEMETRY_RECORD_DROPPED) {
+                ESP_LOGW(TAG, "Dropped record recovered pending compaction: record_id=%llu recordedAt=%s reason=%s",
                          (unsigned long long)records[index].record_id,
                          records[index].recorded_at,
-                         (unsigned int)records[index].payload_length,
                          records[index].rejection_reason[0] == '\0'
                              ? "unspecified" : records[index].rejection_reason);
             }
@@ -107,9 +110,11 @@ esp_err_t greenhouse_telemetry_queue_enqueue(
                  (unsigned long long)*record_id, (unsigned int)payload_length);
         greenhouse_telemetry_queue_stats_t stats;
         if (greenhouse_telemetry_journal_stats(&s_journal, &stats) == ESP_OK &&
-            stats.pending_count + stats.dead_letter_count >= CONFIG_GREENHOUSE_TELEMETRY_QUEUE_HIGH_WATER) {
-            ESP_LOGW(TAG, "Queue high-water mark reached: pending=%u dead_letter=%u",
-                     (unsigned int)stats.pending_count, (unsigned int)stats.dead_letter_count);
+            stats.pending_count + stats.dropped_count +
+                stats.expired_count >= CONFIG_GREENHOUSE_TELEMETRY_QUEUE_HIGH_WATER) {
+            ESP_LOGW(TAG, "Queue high-water mark reached: pending=%u dropped=%u expired=%u",
+                     (unsigned int)stats.pending_count, (unsigned int)stats.dropped_count,
+                     (unsigned int)stats.expired_count);
         }
     } else if (error == ESP_ERR_NO_MEM) {
         ESP_LOGE(TAG, "Queue full; new telemetry batch rejected and pending records retained");
@@ -210,6 +215,16 @@ esp_err_t greenhouse_telemetry_queue_stats(greenhouse_telemetry_queue_stats_t *s
     if (s_queue_mutex == NULL || !s_journal.initialized) return ESP_ERR_INVALID_STATE;
     xSemaphoreTake(s_queue_mutex, portMAX_DELAY);
     const esp_err_t error = greenhouse_telemetry_journal_stats(&s_journal, stats);
+    xSemaphoreGive(s_queue_mutex);
+    return error;
+}
+
+esp_err_t greenhouse_telemetry_queue_expire(uint64_t now_utc_milliseconds, size_t *expired_count)
+{
+    if (s_queue_mutex == NULL || !s_journal.initialized) return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_queue_mutex, portMAX_DELAY);
+    const esp_err_t error = greenhouse_telemetry_journal_expire(
+        &s_journal, now_utc_milliseconds, expired_count);
     xSemaphoreGive(s_queue_mutex);
     return error;
 }

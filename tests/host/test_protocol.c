@@ -21,6 +21,10 @@ static void test_timestamp_validation(void)
     assert(!greenhouse_time_is_valid_utc_timestamp("2026-12-11T00:00:00+00:00"));
     assert(!greenhouse_time_is_valid_utc_timestamp("2019-12-31T23:59:59.000Z"));
     assert(!greenhouse_time_is_valid_utc_timestamp(NULL));
+    uint64_t epoch_milliseconds = 0;
+    assert(greenhouse_time_utc_timestamp_to_epoch_milliseconds(
+        "2026-12-11T00:00:00.123Z", &epoch_milliseconds) == ESP_OK);
+    assert(epoch_milliseconds == UINT64_C(1796947200123));
 }
 
 static void test_validation_message(void)
@@ -290,10 +294,7 @@ static void test_durable_record_lifecycle(void)
         state, GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBACK_RECEIVED, &state));
     assert(greenhouse_telemetry_record_transition(
         state, GREENHOUSE_TELEMETRY_RECORD_EVENT_ACK_DROP, &state));
-    assert(state == GREENHOUSE_TELEMETRY_RECORD_REJECTED);
-    assert(greenhouse_telemetry_record_transition(
-        state, GREENHOUSE_TELEMETRY_RECORD_EVENT_DEAD_LETTERED, &state));
-    assert(state == GREENHOUSE_TELEMETRY_RECORD_DEAD_LETTER);
+    assert(state == GREENHOUSE_TELEMETRY_RECORD_DROPPED);
     assert(!greenhouse_telemetry_record_transition(
         state, GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBLISH_STARTED, &state));
     assert(!greenhouse_telemetry_record_transition(

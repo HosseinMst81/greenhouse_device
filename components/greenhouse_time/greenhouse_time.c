@@ -14,6 +14,19 @@
 #define GREENHOUSE_TIME_MAX_RESOLVED_ADDRESSES 4
 
 static const char *TAG = "GREENHOUSE_TIME";
+static bool s_utc_trusted;
+
+esp_err_t greenhouse_time_get_trusted_utc_milliseconds(uint64_t *milliseconds)
+{
+    if (milliseconds == NULL) return ESP_ERR_INVALID_ARG;
+    if (!s_utc_trusted) return ESP_ERR_INVALID_STATE;
+    struct timeval now;
+    if (gettimeofday(&now, NULL) != 0 || now.tv_sec < GREENHOUSE_TIME_MIN_VALID_EPOCH) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    *milliseconds = (uint64_t)now.tv_sec * 1000U + (uint64_t)now.tv_usec / 1000U;
+    return ESP_OK;
+}
 
 esp_err_t greenhouse_time_get_utc_timestamp(char *timestamp, size_t timestamp_size)
 {
@@ -97,6 +110,7 @@ static void log_clock_time(void)
 
 esp_err_t greenhouse_time_sync_utc(void)
 {
+    s_utc_trusted = false;
     const char *server = CONFIG_GREENHOUSE_TIME_SNTP_SERVER;
     if (server[0] == '\0') {
         ESP_LOGE(TAG, "No SNTP server hostname is configured");
@@ -158,6 +172,7 @@ esp_err_t greenhouse_time_sync_utc(void)
     }
 
     ESP_LOGI(TAG, "UTC time synchronized successfully");
+    s_utc_trusted = true;
     log_clock_time();
     return ESP_OK;
 }

@@ -9,7 +9,7 @@
 #define JOURNAL_BANK_MAGIC UINT32_C(0x47545142)
 #define JOURNAL_EVENT_MAGIC UINT32_C(0x47545145)
 #define JOURNAL_COMMIT_MAGIC UINT32_C(0x47545143)
-#define JOURNAL_FORMAT_VERSION 2U
+#define JOURNAL_FORMAT_VERSION 3U
 #define JOURNAL_ALIGNMENT 16U
 #define JOURNAL_EVENT_RECORD 1U
 #define JOURNAL_EVENT_STATE 2U
@@ -52,6 +52,7 @@ typedef struct __attribute__((packed)) {
     uint8_t reserved[6];
     char message_id[37];
     char recorded_at[25];
+    uint64_t expires_at;
     char rejection_reason[GREENHOUSE_TELEMETRY_QUEUE_REASON_SIZE];
     uint16_t rejection_diagnostic_length;
 } journal_record_meta_t;
@@ -110,19 +111,16 @@ static bool has_terminal_capacity(
     size_t required = sizeof(journal_bank_header_t) + sizeof(journal_commit_t);
     for (size_t index = 0; index < journal->record_count; ++index) {
         const greenhouse_telemetry_queue_record_t *record = &journal->records[index];
-        if (record->state == GREENHOUSE_TELEMETRY_RECORD_COMPLETED) continue;
+        if (record->state == GREENHOUSE_TELEMETRY_RECORD_COMPLETED ||
+            record->state == GREENHOUSE_TELEMETRY_RECORD_DROPPED ||
+            record->state == GREENHOUSE_TELEMETRY_RECORD_EXPIRED) continue;
         const size_t snapshot_payload = sizeof(journal_record_meta_t) +
             record->rejection_diagnostic_length + record->payload_length;
         required += event_size(snapshot_payload);
-        if (record->state != GREENHOUSE_TELEMETRY_RECORD_DEAD_LETTER &&
-            record->state != GREENHOUSE_TELEMETRY_RECORD_REJECTED) {
-            required += event_size(sizeof(journal_state_event_t) +
-                                   GREENHOUSE_TELEMETRY_QUEUE_DIAGNOSTIC_SIZE - 1U);
-        }
+        required += event_size(sizeof(journal_state_event_t));
     }
     required += event_size(sizeof(journal_record_meta_t) + new_payload_length);
-    required += event_size(sizeof(journal_state_event_t) +
-                           GREENHOUSE_TELEMETRY_QUEUE_DIAGNOSTIC_SIZE - 1U);
+    required += event_size(sizeof(journal_state_event_t));
     return required <= journal->bank_size;
 }
 
@@ -256,11 +254,19 @@ static esp_err_t apply_record_event(
     size_t payload_offset)
 {
     if (meta->record_id == 0 || meta->payload_length > GREENHOUSE_TELEMETRY_QUEUE_MAX_PACKET_SIZE ||
-        meta->state > GREENHOUSE_TELEMETRY_RECORD_DEAD_LETTER ||
+        meta->state > GREENHOUSE_TELEMETRY_RECORD_DROPPED ||
+        meta->state == GREENHOUSE_TELEMETRY_RECORD_RESERVED_7 ||
+        meta->state == GREENHOUSE_TELEMETRY_RECORD_RESERVED_8 ||
         memchr(meta->recorded_at, '\0', sizeof(meta->recorded_at)) == NULL ||
         memchr(meta->message_id, '\0', sizeof(meta->message_id)) == NULL ||
         !greenhouse_telemetry_message_id_is_valid(meta->message_id) ||
         memchr(meta->rejection_reason, '\0', sizeof(meta->rejection_reason)) == NULL) {
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    uint64_t recorded_epoch = 0;
+    if (greenhouse_time_utc_timestamp_to_epoch_milliseconds(meta->recorded_at, &recorded_epoch) != ESP_OK ||
+        recorded_epoch > UINT64_MAX - GREENHOUSE_TELEMETRY_TTL_MILLISECONDS ||
+        meta->expires_at != recorded_epoch + GREENHOUSE_TELEMETRY_TTL_MILLISECONDS) {
         return ESP_ERR_INVALID_RESPONSE;
     }
     greenhouse_telemetry_queue_record_t *record = find_record(journal, meta->record_id);
@@ -275,6 +281,7 @@ static esp_err_t apply_record_event(
     record->retry_count = meta->retry_count;
     memcpy(record->message_id, meta->message_id, sizeof(record->message_id));
     memcpy(record->recorded_at, meta->recorded_at, sizeof(record->recorded_at));
+    record->expires_at = meta->expires_at;
     memcpy(record->rejection_reason, meta->rejection_reason, sizeof(record->rejection_reason));
     record->rejection_diagnostic_length = meta->rejection_diagnostic_length;
     record->rejection_diagnostic_offset = meta->rejection_diagnostic_length > 0
@@ -294,7 +301,9 @@ static esp_err_t apply_state_event(
     size_t payload_offset)
 {
     greenhouse_telemetry_queue_record_t *record = find_record(journal, state->record_id);
-    if (record == NULL || state->state > GREENHOUSE_TELEMETRY_RECORD_DEAD_LETTER) {
+    if (record == NULL || state->state > GREENHOUSE_TELEMETRY_RECORD_DROPPED ||
+        state->state == GREENHOUSE_TELEMETRY_RECORD_RESERVED_7 ||
+        state->state == GREENHOUSE_TELEMETRY_RECORD_RESERVED_8) {
         return ESP_ERR_INVALID_RESPONSE;
     }
     const greenhouse_telemetry_record_state_t next =
@@ -312,10 +321,14 @@ static esp_err_t apply_state_event(
           next == GREENHOUSE_TELEMETRY_RECORD_RETRY_PENDING)) ||
         (record->state == GREENHOUSE_TELEMETRY_RECORD_WAITING_FOR_BACKEND_ACK &&
          (next == GREENHOUSE_TELEMETRY_RECORD_COMPLETED ||
-          next == GREENHOUSE_TELEMETRY_RECORD_REJECTED ||
-          next == GREENHOUSE_TELEMETRY_RECORD_RETRY_PENDING)) ||
-        (record->state == GREENHOUSE_TELEMETRY_RECORD_REJECTED &&
-         next == GREENHOUSE_TELEMETRY_RECORD_DEAD_LETTER);
+          next == GREENHOUSE_TELEMETRY_RECORD_RETRY_PENDING ||
+          next == GREENHOUSE_TELEMETRY_RECORD_DROPPED ||
+          next == GREENHOUSE_TELEMETRY_RECORD_EXPIRED)) ||
+        ((record->state == GREENHOUSE_TELEMETRY_RECORD_PERSISTED ||
+          record->state == GREENHOUSE_TELEMETRY_RECORD_RETRY_PENDING ||
+          record->state == GREENHOUSE_TELEMETRY_RECORD_PUBLISHING ||
+          record->state == GREENHOUSE_TELEMETRY_RECORD_WAITING_FOR_PUBACK) &&
+         next == GREENHOUSE_TELEMETRY_RECORD_EXPIRED);
     if (!valid_transition || memchr(state->rejection_reason, '\0',
                                     sizeof(state->rejection_reason)) == NULL) {
         return ESP_ERR_INVALID_RESPONSE;
@@ -450,10 +463,9 @@ static esp_err_t append_state(
     } else {
         memcpy(payload.rejection_reason, record->rejection_reason, sizeof(payload.rejection_reason));
     }
-    const size_t diagnostic_length = diagnostic == NULL ? 0 : strnlen(
-        diagnostic, GREENHOUSE_TELEMETRY_QUEUE_DIAGNOSTIC_SIZE);
-    if (diagnostic_length >= GREENHOUSE_TELEMETRY_QUEUE_DIAGNOSTIC_SIZE) return ESP_ERR_INVALID_SIZE;
-    payload.rejection_diagnostic_length = (uint16_t)diagnostic_length;
+    (void)diagnostic;
+    const size_t diagnostic_length = 0;
+    payload.rejection_diagnostic_length = 0;
     uint8_t *event_payload = malloc(sizeof(payload) + diagnostic_length);
     if (event_payload == NULL) return ESP_ERR_NO_MEM;
     memcpy(event_payload, &payload, sizeof(payload));
@@ -514,6 +526,7 @@ static esp_err_t write_record_snapshot(
         .reserved = {0},
         .message_id = {0},
         .recorded_at = {0},
+        .expires_at = record->expires_at,
         .rejection_reason = {0},
         .rejection_diagnostic_length = record->rejection_diagnostic_length,
     };
@@ -578,7 +591,9 @@ static esp_err_t compact_journal(greenhouse_telemetry_journal_t *journal)
     if (payload == NULL) return ESP_ERR_NO_MEM;
     for (size_t index = 0; index < journal->record_count; ++index) {
         const greenhouse_telemetry_queue_record_t *record = &journal->records[index];
-        if (record->state == GREENHOUSE_TELEMETRY_RECORD_COMPLETED) continue;
+        if (record->state == GREENHOUSE_TELEMETRY_RECORD_COMPLETED ||
+            record->state == GREENHOUSE_TELEMETRY_RECORD_DROPPED ||
+            record->state == GREENHOUSE_TELEMETRY_RECORD_EXPIRED) continue;
         if (record->state == GREENHOUSE_TELEMETRY_RECORD_CREATED) { free(payload); return ESP_ERR_INVALID_STATE; }
         if (record->payload_length > GREENHOUSE_TELEMETRY_QUEUE_MAX_PACKET_SIZE) { free(payload); return ESP_ERR_INVALID_SIZE; }
         /* The old bank remains authoritative until the new bank commit is written. */
@@ -610,7 +625,9 @@ static esp_err_t compact_journal(greenhouse_telemetry_journal_t *journal)
     journal->append_offset = offset;
     size_t retained = 0;
     for (size_t index = 0; index < journal->record_count; ++index) {
-        if (journal->records[index].state == GREENHOUSE_TELEMETRY_RECORD_COMPLETED) continue;
+        if (journal->records[index].state == GREENHOUSE_TELEMETRY_RECORD_COMPLETED ||
+            journal->records[index].state == GREENHOUSE_TELEMETRY_RECORD_DROPPED ||
+            journal->records[index].state == GREENHOUSE_TELEMETRY_RECORD_EXPIRED) continue;
         if (journal->records[index].rejection_diagnostic_length > 0) {
             journal->records[index].rejection_diagnostic_offset = new_diagnostic_offsets[index];
         }
@@ -696,13 +713,6 @@ esp_err_t greenhouse_telemetry_journal_init(
                 recovered_record = true;
                 break;
             }
-            if (record->state == GREENHOUSE_TELEMETRY_RECORD_REJECTED) {
-                esp_err_t error = append_state(journal, record,
-                    GREENHOUSE_TELEMETRY_RECORD_DEAD_LETTER, NULL, NULL);
-                if (error != ESP_OK) return error;
-                recovered_record = true;
-                break;
-            }
         }
         if (!recovered_record) break;
     }
@@ -726,12 +736,19 @@ esp_err_t greenhouse_telemetry_journal_enqueue(
         strnlen(recorded_at, 25) != 24) {
         return ESP_ERR_INVALID_ARG;
     }
+    uint64_t recorded_epoch = 0;
+    if (greenhouse_time_utc_timestamp_to_epoch_milliseconds(recorded_at, &recorded_epoch) != ESP_OK ||
+        recorded_epoch > UINT64_MAX - GREENHOUSE_TELEMETRY_TTL_MILLISECONDS) return ESP_ERR_INVALID_ARG;
+    const uint64_t expires_at = recorded_epoch + GREENHOUSE_TELEMETRY_TTL_MILLISECONDS;
     for (size_t index = 0; index < journal->record_count; ++index) {
         if (strcmp(journal->records[index].message_id, message_id) == 0) return ESP_ERR_INVALID_ARG;
     }
     size_t live_count = 0;
     for (size_t index = 0; index < journal->record_count; ++index) {
-        if (journal->records[index].state != GREENHOUSE_TELEMETRY_RECORD_COMPLETED) live_count++;
+        const greenhouse_telemetry_record_state_t state = journal->records[index].state;
+        if (state != GREENHOUSE_TELEMETRY_RECORD_COMPLETED &&
+            state != GREENHOUSE_TELEMETRY_RECORD_DROPPED &&
+            state != GREENHOUSE_TELEMETRY_RECORD_EXPIRED) live_count++;
     }
     if (live_count >= GREENHOUSE_TELEMETRY_QUEUE_MAX_RECORDS) return ESP_ERR_NO_MEM;
     if (journal->record_count >= GREENHOUSE_TELEMETRY_QUEUE_MAX_RECORDS) {
@@ -744,6 +761,7 @@ esp_err_t greenhouse_telemetry_journal_enqueue(
         .record_id = journal->next_record_id,
         .message_id = {0},
         .recorded_at = {0},
+        .expires_at = expires_at,
         .payload_length = (uint32_t)payload_length,
         .state = GREENHOUSE_TELEMETRY_RECORD_PERSISTED,
         .retry_count = 0,
@@ -761,6 +779,7 @@ esp_err_t greenhouse_telemetry_journal_enqueue(
         .reserved = {0},
         .message_id = {0},
         .recorded_at = {0},
+        .expires_at = expires_at,
         .rejection_reason = {0},
         .rejection_diagnostic_length = 0,
     };
@@ -887,21 +906,38 @@ esp_err_t greenhouse_telemetry_journal_transition_with_diagnostic(
     const char *diagnostic)
 {
     if (journal == NULL || !journal->initialized) return ESP_ERR_INVALID_ARG;
+    (void)diagnostic;
     greenhouse_telemetry_queue_record_t *record = find_record(journal, record_id);
     if (record == NULL) return ESP_ERR_NOT_FOUND;
-    if (event == GREENHOUSE_TELEMETRY_RECORD_EVENT_ACK_DROP &&
-        record->state == GREENHOUSE_TELEMETRY_RECORD_REJECTED) {
-        return append_state(journal, record, GREENHOUSE_TELEMETRY_RECORD_DEAD_LETTER, reason, NULL);
-    }
     greenhouse_telemetry_record_state_t next;
     if (!greenhouse_telemetry_record_transition(record->state, event, &next)) return ESP_ERR_INVALID_STATE;
-    esp_err_t error = append_state(journal, record, next, reason, diagnostic);
-    if (error != ESP_OK) return error;
-    if (next == GREENHOUSE_TELEMETRY_RECORD_REJECTED) {
-        record = find_record(journal, record_id);
-        if (record == NULL) return ESP_ERR_NOT_FOUND;
-        return append_state(journal, record, GREENHOUSE_TELEMETRY_RECORD_DEAD_LETTER, reason, NULL);
+    return append_state(journal, record, next, reason, NULL);
+}
+
+esp_err_t greenhouse_telemetry_journal_expire(
+    greenhouse_telemetry_journal_t *journal, uint64_t now_utc_milliseconds, size_t *expired_count)
+{
+    if (journal == NULL || !journal->initialized) return ESP_ERR_INVALID_ARG;
+    size_t count = 0;
+    for (;;) {
+        greenhouse_telemetry_queue_record_t *expired = NULL;
+        for (size_t index = 0; index < journal->record_count; ++index) {
+            greenhouse_telemetry_queue_record_t *candidate = &journal->records[index];
+            if (candidate->state != GREENHOUSE_TELEMETRY_RECORD_COMPLETED &&
+                candidate->state != GREENHOUSE_TELEMETRY_RECORD_DROPPED &&
+                candidate->state != GREENHOUSE_TELEMETRY_RECORD_EXPIRED &&
+                now_utc_milliseconds >= candidate->expires_at) {
+                expired = candidate;
+                break;
+            }
+        }
+        if (expired == NULL) break;
+        esp_err_t error = append_state(journal, expired,
+            GREENHOUSE_TELEMETRY_RECORD_EXPIRED, "TTL_EXPIRED", NULL);
+        if (error != ESP_OK) return error;
+        count++;
     }
+    if (expired_count != NULL) *expired_count = count;
     return ESP_OK;
 }
 
@@ -974,8 +1010,8 @@ esp_err_t greenhouse_telemetry_journal_stats(
     for (size_t index = 0; index < journal->record_count; ++index) {
         switch (journal->records[index].state) {
         case GREENHOUSE_TELEMETRY_RECORD_COMPLETED: stats->completed_count++; break;
-        case GREENHOUSE_TELEMETRY_RECORD_DEAD_LETTER:
-        case GREENHOUSE_TELEMETRY_RECORD_REJECTED: stats->dead_letter_count++; break;
+        case GREENHOUSE_TELEMETRY_RECORD_EXPIRED: stats->expired_count++; break;
+        case GREENHOUSE_TELEMETRY_RECORD_DROPPED: stats->dropped_count++; break;
         default: stats->pending_count++; break;
         }
     }

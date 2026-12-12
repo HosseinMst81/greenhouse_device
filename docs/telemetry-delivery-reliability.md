@@ -53,9 +53,11 @@ flowchart TD
     CRC --> PENDING[Persisted pending record]
     PENDING --> STATES[Append delivery state events]
     STATES --> DONE[Matching DONE: completed]
-    STATES --> DROP[Matching DROP: rejected and dead-letter]
-    DROP --> DIAG[Full ACK JSON retained in Flash]
+    STATES --> DROP[Matching DROP: terminal retirement]
+    STATES --> EXPIRED[24h TTL: local EXPIRED]
     DONE --> RECLAIM[Reclaim during bank compaction]
+    DROP --> RECLAIM
+    EXPIRED --> RECLAIM
     PENDING --> BANK[Alternate-bank compaction]
     DROP --> BANK
 ```
@@ -71,11 +73,12 @@ stateDiagram-v2
     WAITING_FOR_PUBACK --> WAITING_FOR_BACKEND_ACK: broker PUBACK
     WAITING_FOR_PUBACK --> RETRY_PENDING: timeout / disconnect
     WAITING_FOR_BACKEND_ACK --> COMPLETED: matching v2 DONE committed
-    WAITING_FOR_BACKEND_ACK --> REJECTED: matching v2 DROP committed
+    WAITING_FOR_BACKEND_ACK --> DROPPED: matching v2 DROP committed
     WAITING_FOR_BACKEND_ACK --> RETRY_PENDING: timeout / disconnect
     RETRY_PENDING --> PUBLISHING: backoff elapsed
-    REJECTED --> DEAD_LETTER: durable rejection retained
     COMPLETED --> [*]
+    DROPPED --> [*]
+    EXPIRED --> [*]
 ```
 
 ### Telemetry delivery sequence
@@ -89,7 +92,8 @@ sequenceDiagram
     participant Backend as Backend worker
     Sensor->>Device: Submit readings and UTC time
     Device->>Device: Generate UUIDv4 and serialize v2 packet
-    Device->>Queue: Commit packet, messageId and CRC
+    Device->>Device: Set expiresAt = recordedAt + 24 hours
+    Device->>Queue: Commit packet, messageId, expiresAt and CRC
     Queue-->>Device: Durable record ID
     Device->>Broker: Subscribe device ACK topic at QoS 1
     Broker-->>Device: Successful SUBACK granting QoS 1
@@ -99,7 +103,7 @@ sequenceDiagram
     Backend->>Backend: Validate, persist measurements and packet receipt
     Backend-->>Broker: Terminal ACK with same messageId
     Broker-->>Device: Deliver device-specific terminal ACK
-    Device->>Queue: Commit DONE or DROP and diagnostics
+    Device->>Queue: Commit DONE or DROP terminal event
 ```
 
 ### Boot recovery lifecycle
@@ -111,9 +115,9 @@ flowchart TD
     BANKS --> SELECT[Select newest committed valid generation]
     SELECT --> SCAN[Scan event boundaries and commit markers]
     SCAN --> CRC[Validate header, payload and packet CRCs]
-    CRC --> REBUILD[Rebuild record metadata and diagnostic offsets]
+    CRC --> REBUILD[Rebuild record metadata and expiry deadlines]
     REBUILD --> PENDING[Restore persisted / retry records]
-    REBUILD --> DEAD[Restore dead-letter records and DROP diagnostics]
+    REBUILD --> TERMINAL[Restore DONE / DROP / EXPIRED terminal states]
     REBUILD --> INFLIGHT[Convert interrupted in-flight records to RETRY_PENDING]
     SCAN --> TORN[Ignore incomplete uncommitted tail]
     PENDING --> DELIVER[Resume single-record delivery]
@@ -132,51 +136,50 @@ flowchart TD
 | Factory app | `0x10000` | `0x180000` | Firmware |
 | Telemetry | `0x190000` | `0x270000` | Wear-levelled queue journal |
 
-The journal format is version 2 and divides the telemetry partition into two aligned banks. Each bank
+The journal format is version 3 and divides the telemetry partition into two aligned banks. Each bank
 has a generation header and commit marker. Events contain a format version,
 lengths, event ID, CRC values and a commit marker written after the event data.
-A record event stores the UUIDv4 `messageId`, sample timestamp, metadata and the
-exact immutable serialized packet. State changes are separate append-only events
-referencing the local record ID. A terminal DROP stores the complete ACK JSON
-(including packet-level reason and per-reading rejection entries) in its durable
-diagnostic field.
+A record event stores the UUIDv4 `messageId`, sample timestamp, fixed `expiresAt`
+epoch-millisecond deadline, metadata and the exact immutable serialized packet.
+The deadline is calculated once at queue admission as the sample timestamp plus
+86,400,000 milliseconds. State changes are separate append-only events referencing
+the local record ID. A DROP stores only its bounded reason string; raw ACK JSON is
+never written to Flash.
 
 On boot, the journal selects the newest valid committed bank, scans committed
 events, verifies integrity, and rebuilds in-memory record state. In-flight
 `PUBLISHING`, `WAITING_FOR_PUBACK`, and `WAITING_FOR_BACKEND_ACK` records become
-`RETRY_PENDING`; a recovered `REJECTED` record is moved to `DEAD_LETTER`. A torn
+`RETRY_PENDING`. `COMPLETED`, `DROPPED`, and `EXPIRED` records remain terminal. A torn
 uncommitted tail is not exposed as a valid record. Compaction writes a new bank,
 copies live records, commits the new generation, then makes it active. Completed
-records are reclaimed; pending and dead-letter records are retained.
+`COMPLETED`, `DROPPED`, and `EXPIRED` records are reclaimed; only active records
+are retained.
 
 The telemetry partition is `0x270000` bytes (2,555,904); each journal bank is
 `0x138000` bytes (1,277,952), including its header and commit marker. Queue
-admission reserves one maximum-size terminal ACK state event (8 KiB diagnostic
-plus metadata) for every pending record. This prevents a later DROP from being
-unrecordable after the queue has accepted more packets.
+admission reserves one small terminal state event for every pending record. This
+ensures that `DONE`, `DROP`, or `EXPIRED` can be durably committed after admission.
 
 The queue is bounded by both storage bytes and
 `GREENHOUSE_TELEMETRY_QUEUE_MAX_RECORDS` (64 slots). The maximum serialized
-telemetry packet is 16 KiB and the bounded terminal ACK diagnostic is 8 KiB. A
-three-reading example packet is 237 bytes. With the current 189-byte record
-metadata and 119-byte state metadata, a small pending record reserves about
-8,848 bytes including its future terminal ACK event; 64 such records fit in a
-bank with about 695 KiB left for journal growth and alignment. At the 16 KiB
-packet limit, the same reserve calculation permits 51 pending records per bank.
-Actual backlog falls as DROP diagnostics are retained. The configured high-water
+telemetry packet is 16 KiB. A three-reading example packet is 237 bytes. Each
+pending packet reserves its record event and one small terminal state event; DROP
+reason strings are bounded by the existing reason field. Terminal records are
+removed from the live index during compaction. The configured high-water
 warning defaults to 48 records. If byte or slot capacity is exhausted, enqueue
 returns `ESP_ERR_NO_MEM`; existing pending records remain intact and are never
 overwritten.
 
 For a successful three-reading delivery, the journal currently writes about
-1,184 logical bytes per packet before compaction: one 480-byte record event and
+1,200 logical bytes per packet before compaction: one 496-byte record event and
 four 176-byte state events (`PUBLISHING`, publish accepted, PUBACK, terminal
-DONE). Retries add state events; DROP outcomes add their retained diagnostic
-event. The physical erase/write amplification depends on Wear Levelling and the
+`DONE` or `DROP`). Retries
+add state events; DROP does not retain its raw ACK envelope. The physical
+erase/write amplification depends on Wear Levelling and the
 actual retry/compaction pattern. No periodic sample interval is configured, so
 a daily write rate or Flash lifetime cannot be stated honestly. For an interval
 of `T` seconds, the baseline logical journal traffic is approximately
-`1,184 × 86,400 / T` bytes per day, before retries and compaction. Measure erase
+`1,200 × 86,400 / T` bytes per day, before retries and compaction. Measure erase
 distribution and queue growth on the actual module before setting a product
 sampling interval.
 
@@ -190,14 +193,17 @@ sampling interval.
 | `WAITING_FOR_BACKEND_ACK` | Broker PUBACK received; application result pending | Recovered as retry pending after reset |
 | `RETRY_PENDING` | Publish failed, connection dropped, or ACK timed out | Retry the same persisted bytes after backoff |
 | `COMPLETED` | Matching Backend `DONE` committed | Reclaimed during compaction |
-| `REJECTED` | Backend `DROP` committed | Converted to dead-letter on recovery |
-| `DEAD_LETTER` | Rejected packet and reason retained | Not automatically retried |
+| `DROPPED` | Matching Backend `DROP` committed; bounded reason retained | Reclaimed during compaction |
+| `EXPIRED` | Sample is at least 24 hours old | Reclaimed during compaction |
 
 The retry base and ceiling default to 5 and 60 seconds. The delivery task uses
 bounded exponential backoff with jitter. The MQTT transport has its own bounded
 reconnect policy (5 attempts by default, 1–16 seconds plus jitter). The
-application processes one telemetry packet at a time until a terminal ACK or
-retry condition is committed.
+application processes one telemetry packet at a time until a terminal ACK, expiry,
+or retry condition is committed. Retry/backoff uses monotonic FreeRTOS ticks. TTL
+decisions use UTC epoch milliseconds only after SNTP has succeeded during the
+current boot. After reboot, delivery and expiration remain paused until trusted
+UTC time is synchronized; the persisted sample-based deadline is never reset.
 
 ## MQTT and Backend contract
 
@@ -211,18 +217,20 @@ retry condition is committed.
 - Broker PUBACK is transport receipt only. It does not mean the Backend Worker
   stored or processed the packet.
 - A terminal Backend ACK must be version 2 and carry the exact persisted
-  `messageId`. `DONE` completes the record. `DROP` retains the reason and complete
-  rejection envelope in dead-letter state.
+  `messageId`. `DONE` completes the record. `DROP` terminally retires the record
+  while retaining only its bounded reason code.
 
 Firmware correlates by device-specific topic and exact `messageId`. `recordedAt`
 is validated as canonical UTC sample time but is never used as packet identity.
 Only one packet is in flight to keep delivery and recovery deterministic.
 
-The v2 journal format intentionally rejects older v1 banks without erasing them.
-V1 packets have no stable identity and the Backend integration branch accepts
-only v2 telemetry. Drain v1 records against the previous Backend before upgrade,
-or preserve the old partition image for controlled offline review. Do not erase
-the telemetry partition as an automatic migration step.
+The v3 journal intentionally fails closed on existing v2 banks. V2 metadata has
+no persisted expiration deadline and may contain full DROP diagnostics, so the
+firmware does not reinterpret or rewrite it automatically. Before upgrading a
+device with v2 data, drain its pending records using the previous firmware or
+preserve a full partition image for controlled offline review. On detection, the
+device reports an unsupported/corrupt journal diagnostic and leaves the partition
+untouched. There is no automatic migration or erase path.
 
 The intended delivery property is durable at-least-once delivery. A power loss
 after Backend persistence but before the local `DONE` commit can cause replay.
@@ -270,8 +278,8 @@ Backend together:
    and verify that every previously committed pending packet is recoverable.
 3. Exercise Wi-Fi loss, broker loss, TLS certificate errors, MQTT reconnect,
    ACK timeout, delayed/duplicate/mismatched ACK, and Backend `DROP`.
-4. Verify that completed records are reclaimed and pending/dead-letter records
-   survive compaction without corruption.
+4. Verify that `DONE`, `DROP`, and `EXPIRED` records are reclaimed and active
+   pending records survive compaction without corruption.
 5. Confirm Backend idempotency for a replay after the Backend stored a packet but
    before the device committed the terminal ACK.
 6. Record board model/revision, power supply, flash details, firmware commit,

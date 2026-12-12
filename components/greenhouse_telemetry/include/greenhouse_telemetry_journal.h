@@ -11,6 +11,7 @@
 #define GREENHOUSE_TELEMETRY_QUEUE_MAX_PACKET_SIZE 16384
 #define GREENHOUSE_TELEMETRY_QUEUE_REASON_SIZE 101
 #define GREENHOUSE_TELEMETRY_QUEUE_DIAGNOSTIC_SIZE 8193
+#define GREENHOUSE_TELEMETRY_TTL_MILLISECONDS UINT64_C(86400000)
 
 typedef struct {
     void *context;
@@ -25,6 +26,7 @@ typedef struct {
     uint64_t record_id;
     char message_id[37];
     char recorded_at[25];
+    uint64_t expires_at;
     uint32_t payload_length;
     greenhouse_telemetry_record_state_t state;
     uint8_t retry_count;
@@ -51,8 +53,9 @@ typedef struct {
 
 typedef struct {
     size_t pending_count;
-    size_t dead_letter_count;
     size_t completed_count;
+    size_t expired_count;
+    size_t dropped_count;
     size_t free_bytes;
     size_t capacity_bytes;
     bool recovered_torn_tail;
@@ -85,6 +88,10 @@ esp_err_t greenhouse_telemetry_journal_transition_with_diagnostic(
     greenhouse_telemetry_record_event_t event,
     const char *reason,
     const char *diagnostic);
+esp_err_t greenhouse_telemetry_journal_expire(
+    greenhouse_telemetry_journal_t *journal,
+    uint64_t now_utc_milliseconds,
+    size_t *expired_count);
 esp_err_t greenhouse_telemetry_journal_read_diagnostic(
     greenhouse_telemetry_journal_t *journal,
     uint64_t record_id,

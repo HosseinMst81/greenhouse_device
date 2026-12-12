@@ -39,4 +39,5 @@ esp_err_t greenhouse_telemetry_queue_list_records(
     size_t capacity,
     size_t *record_count);
 esp_err_t greenhouse_telemetry_queue_stats(greenhouse_telemetry_queue_stats_t *stats);
+esp_err_t greenhouse_telemetry_queue_expire(uint64_t now_utc_milliseconds, size_t *expired_count);
 

@@ -1,6 +1,7 @@
 #include "greenhouse_time.h"
 
 #include <string.h>
+#include <stdint.h>
 
 static bool is_leap_year(int year)
 {
@@ -44,4 +45,32 @@ bool greenhouse_time_is_valid_utc_timestamp(const char *timestamp)
         max_day = 29;
     }
     return day >= 1 && day <= max_day;
+}
+
+esp_err_t greenhouse_time_utc_timestamp_to_epoch_milliseconds(
+    const char *timestamp, uint64_t *milliseconds)
+{
+    if (milliseconds == NULL || !greenhouse_time_is_valid_utc_timestamp(timestamp)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    int year = (timestamp[0] - '0') * 1000 + (timestamp[1] - '0') * 100 +
+               (timestamp[2] - '0') * 10 + timestamp[3] - '0';
+    const unsigned month = (unsigned)((timestamp[5] - '0') * 10 + timestamp[6] - '0');
+    const unsigned day = (unsigned)((timestamp[8] - '0') * 10 + timestamp[9] - '0');
+    const unsigned hour = (unsigned)((timestamp[11] - '0') * 10 + timestamp[12] - '0');
+    const unsigned minute = (unsigned)((timestamp[14] - '0') * 10 + timestamp[15] - '0');
+    const unsigned second = (unsigned)((timestamp[17] - '0') * 10 + timestamp[18] - '0');
+    year -= month <= 2;
+    const int era = (year >= 0 ? year : year - 399) / 400;
+    const unsigned year_of_era = (unsigned)(year - era * 400);
+    const unsigned adjusted_month = month > 2 ? month - 3U : month + 9U;
+    const unsigned day_of_year = (153U * adjusted_month + 2U) / 5U + day - 1U;
+    const unsigned day_of_era = year_of_era * 365U + year_of_era / 4U - year_of_era / 100U + day_of_year;
+    const int64_t days = (int64_t)era * 146097 + (int64_t)day_of_era - 719468;
+    const uint64_t epoch_seconds = (uint64_t)(days * 86400 + (int64_t)hour * 3600 +
+                                               (int64_t)minute * 60 + second);
+    const uint64_t milliseconds_part = (uint64_t)(timestamp[20] - '0') * 100U +
+        (uint64_t)(timestamp[21] - '0') * 10U + (uint64_t)(timestamp[22] - '0');
+    *milliseconds = epoch_seconds * 1000U + milliseconds_part;
+    return ESP_OK;
 }

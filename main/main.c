@@ -36,7 +36,7 @@ void app_main(void)
 
     const esp_err_t time_error = greenhouse_time_sync_utc();
     if (time_error != ESP_OK) {
-        ESP_LOGW(TAG, "UTC time synchronization failed; existing queued packets can still be delivered: %s",
+        ESP_LOGW(TAG, "UTC time synchronization failed; queued telemetry remains paused until trusted time is available: %s",
                  esp_err_to_name(time_error));
     }
 

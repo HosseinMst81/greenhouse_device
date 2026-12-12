@@ -17,8 +17,9 @@ sampling.
 4. The delivery task waits for MQTT, subscribes to the device ACK topic and
    requires a successful SUBACK before publishing the oldest pending packet.
 5. It waits for QoS 1 PUBACK and then a matching Backend application ACK. `DONE`
-   is committed as completed; `DROP` is retained in dead-letter state; timeout
-   or disconnect returns the record to retry with bounded backoff.
+   and `DROP` are committed as terminal outcomes; timeout or disconnect returns
+   the record to retry with bounded backoff. Every packet expires 24 hours after
+   its original `recordedAt` timestamp.
 
 The demo helper `greenhouse_telemetry_send_test_batch()` submits these simulated
 values:
@@ -37,17 +38,23 @@ submission function after acquiring and validating real readings.
 - 1–32 readings per batch.
 - Metric identifiers must be syntactically valid and unique in a batch.
 - Values must be finite numbers.
-- `recordedAt` must be a canonical UTC timestamp with millisecond precision.
+- `recordedAt` must be a canonical UTC timestamp with millisecond precision. Its
+  fixed `expiresAt` deadline is persisted as `recordedAt + 86,400,000 ms`.
 - Serialized packet size is limited to 16 KiB.
 - Queue metadata supports at most 64 record slots and the flash partition has a
   finite byte capacity. The queue rejects a new enqueue when its live-record
   limit or storage budget is exhausted; it does not overwrite pending records.
 
 The journal uses CRC-protected, append-only events and commit markers. The
-immutable packet is separate from state-transition events. Two journal banks
-allow recovery and compaction; completed records can be reclaimed, while
-pending and dead-letter records are retained. ESP-IDF Wear Levelling provides
-block-device wear distribution beneath the journal.
+immutable packet and fixed expiration deadline are stored together. Two journal
+banks allow recovery and compaction; `DONE`, `DROP`, and `EXPIRED` records are
+reclaimed during compaction. A DROP retains only its bounded reason code, never
+the raw ACK JSON. ESP-IDF Wear Levelling provides block-device wear distribution
+beneath the journal.
+
+Expiration and publishing require trusted UTC time synchronized by SNTP during
+the current boot. After reboot, packets remain durable and delivery waits until
+time is synchronized. Retry backoff uses monotonic time.
 
 ## MQTT and Backend contract
 
@@ -58,15 +65,15 @@ ACK topic: `devices/{deviceId}/ack`, QoS 1 subscription.
 The version-2 Backend ACK contains `version`, `messageId`, `recordedAt`, and
 `outcome` (`DONE` or `DROP`). Optional `reason` and `rejected` fields provide
 rejection diagnostics. Firmware correlates by exact topic and `messageId`; it
-validates `recordedAt` but never uses it as identity. The complete DROP ACK JSON
-is retained in the journal's dead-letter diagnostic field. A broker PUBACK is
-not Backend persistence confirmation.
+validates `recordedAt` but never uses it as identity. DROP is terminal and only
+its bounded reason code is retained. A broker PUBACK is not Backend persistence
+confirmation.
 
-The journal format is version 2. Existing version-1 journal banks are rejected
-without erasure because their packets lack a trustworthy stable identity and
-cannot safely be replayed to the v2-only Backend. Before upgrading a device with
-existing v1 queue data, drain it against the old Backend or preserve it for
-controlled offline review; do not erase the telemetry partition casually.
+The journal format is version 3. Existing v2 journal banks fail closed without
+erasure because they do not contain a persisted expiration deadline. Before
+upgrading a device with v2 queue data, drain it using the previous firmware or
+preserve a full partition image for controlled offline review. The device leaves
+the partition untouched; there is no automatic migration or erase path.
 
 ## Configuration
 

@@ -88,11 +88,15 @@ bool greenhouse_telemetry_record_transition(
         break;
     case GREENHOUSE_TELEMETRY_RECORD_EVENT_ACK_DROP:
         if (current != GREENHOUSE_TELEMETRY_RECORD_WAITING_FOR_BACKEND_ACK) return false;
-        target = GREENHOUSE_TELEMETRY_RECORD_REJECTED;
+        target = GREENHOUSE_TELEMETRY_RECORD_DROPPED;
         break;
-    case GREENHOUSE_TELEMETRY_RECORD_EVENT_DEAD_LETTERED:
-        if (current != GREENHOUSE_TELEMETRY_RECORD_REJECTED) return false;
-        target = GREENHOUSE_TELEMETRY_RECORD_DEAD_LETTER;
+    case GREENHOUSE_TELEMETRY_RECORD_EVENT_EXPIRED:
+        if (current != GREENHOUSE_TELEMETRY_RECORD_PERSISTED &&
+            current != GREENHOUSE_TELEMETRY_RECORD_RETRY_PENDING &&
+            current != GREENHOUSE_TELEMETRY_RECORD_PUBLISHING &&
+            current != GREENHOUSE_TELEMETRY_RECORD_WAITING_FOR_PUBACK &&
+            current != GREENHOUSE_TELEMETRY_RECORD_WAITING_FOR_BACKEND_ACK) return false;
+        target = GREENHOUSE_TELEMETRY_RECORD_EXPIRED;
         break;
     default:
         return false;

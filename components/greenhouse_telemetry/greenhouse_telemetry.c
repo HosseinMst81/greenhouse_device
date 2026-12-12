@@ -167,16 +167,14 @@ static void commit_transition_until_success(
 
 static void commit_drop_until_success(
     uint64_t record_id,
-    const greenhouse_telemetry_ack_message_t *ack,
-    const char *diagnostic)
+    const greenhouse_telemetry_ack_message_t *ack)
 {
     const char *reason = ack->has_reason ? ack->reason : "BACKEND_DROP";
     for (;;) {
-        const esp_err_t error = greenhouse_telemetry_queue_transition_with_diagnostic(
-            record_id, GREENHOUSE_TELEMETRY_RECORD_EVENT_ACK_DROP,
-            reason, diagnostic);
+        const esp_err_t error = greenhouse_telemetry_queue_transition(
+            record_id, GREENHOUSE_TELEMETRY_RECORD_EVENT_ACK_DROP, reason);
         if (error == ESP_OK) return;
-        ESP_LOGE(TAG, "Durable DROP diagnostic commit is pending retry: record_id=%llu error=%s",
+        ESP_LOGE(TAG, "Durable DROP terminal commit is pending retry: record_id=%llu error=%s",
                  (unsigned long long)record_id, esp_err_to_name(error));
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
@@ -239,6 +237,26 @@ static void telemetry_delivery_task(void *argument)
             continue;
         }
 
+        uint64_t now_utc_milliseconds = 0;
+        error = greenhouse_time_get_trusted_utc_milliseconds(&now_utc_milliseconds);
+        if (error != ESP_OK) {
+            ESP_LOGW(TAG, "Telemetry delivery paused until trusted UTC time is synchronized");
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            continue;
+        }
+        size_t expired_count = 0;
+        error = greenhouse_telemetry_queue_expire(now_utc_milliseconds, &expired_count);
+        if (error != ESP_OK) {
+            ESP_LOGE(TAG, "Unable to commit telemetry expiration: %s", esp_err_to_name(error));
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            continue;
+        }
+        if (expired_count > 0) {
+            ESP_LOGI(TAG, "Expired %u telemetry packet(s) by their original sample deadline",
+                     (unsigned int)expired_count);
+            continue;
+        }
+
         greenhouse_telemetry_queue_record_t record;
         error = greenhouse_telemetry_queue_next_pending(&record);
         if (error == ESP_ERR_NOT_FOUND) {
@@ -281,6 +299,21 @@ static void telemetry_delivery_task(void *argument)
             continue;
         }
 
+        error = greenhouse_time_get_trusted_utc_milliseconds(&now_utc_milliseconds);
+        if (error != ESP_OK) {
+            commit_transition_until_success(record.record_id,
+                GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBLISH_FAILED, "UTC_TIME_UNTRUSTED");
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            continue;
+        }
+        if (now_utc_milliseconds >= record.expires_at) {
+            size_t ignored = 0;
+            error = greenhouse_telemetry_queue_expire(now_utc_milliseconds, &ignored);
+            if (error != ESP_OK) ESP_LOGE(TAG, "Unable to commit packet expiration: %s", esp_err_to_name(error));
+            vTaskDelay(pdMS_TO_TICKS(250));
+            continue;
+        }
+
         int mqtt_packet_id = -1;
         error = greenhouse_mqtt_publish(telemetry_topic, payload, payload_length, 1,
                                         &mqtt_packet_id);
@@ -311,28 +344,45 @@ static void telemetry_delivery_task(void *argument)
         telemetry_ack_envelope_t *ack_envelope = NULL;
         error = wait_for_terminal_ack(&record, &ack, &ack_envelope);
         if (error == ESP_OK) {
+            error = greenhouse_time_get_trusted_utc_milliseconds(&now_utc_milliseconds);
+            if (error != ESP_OK || now_utc_milliseconds >= record.expires_at) {
+                free(ack_envelope);
+                if (error == ESP_OK) {
+                    size_t ignored = 0;
+                    error = greenhouse_telemetry_queue_expire(now_utc_milliseconds, &ignored);
+                } else {
+                    commit_transition_until_success(record.record_id,
+                        GREENHOUSE_TELEMETRY_RECORD_EVENT_ACK_TIMEOUT, "UTC_TIME_UNTRUSTED");
+                }
+                if (error != ESP_OK) {
+                    ESP_LOGE(TAG, "Unable to verify packet lifetime before terminal ACK commit: %s", esp_err_to_name(error));
+                }
+                continue;
+            }
             const bool done = ack.outcome == GREENHOUSE_TELEMETRY_ACK_DONE;
             if (done) {
                 commit_transition_until_success(
                     record.record_id, GREENHOUSE_TELEMETRY_RECORD_EVENT_ACK_DONE, NULL);
             } else {
-                commit_drop_until_success(record.record_id, &ack, ack_envelope->payload);
+                commit_drop_until_success(record.record_id, &ack);
             }
             free(ack_envelope);
             if (done) {
                 ESP_LOGI(TAG, "Application delivery completed: record_id=%llu recordedAt=%s",
                          (unsigned long long)record.record_id, record.recorded_at);
             } else {
-                ESP_LOGE(TAG, "Backend DROP retained in local dead-letter queue: record_id=%llu reason=%s rejected=%d",
+                ESP_LOGW(TAG, "Backend DROP terminally retired: record_id=%llu reason=%s rejected=%d",
                          (unsigned long long)record.record_id,
                          ack.has_reason ? ack.reason : "unspecified",
                          ack.has_rejected ? ack.rejected_count : 0);
             }
             greenhouse_telemetry_queue_stats_t stats;
             if (greenhouse_telemetry_queue_stats(&stats) == ESP_OK &&
-                stats.pending_count + stats.dead_letter_count >= CONFIG_GREENHOUSE_TELEMETRY_QUEUE_HIGH_WATER) {
-                ESP_LOGW(TAG, "Telemetry queue high-water mark reached: pending=%u dead_letter=%u",
-                         (unsigned int)stats.pending_count, (unsigned int)stats.dead_letter_count);
+                stats.pending_count + stats.dropped_count +
+                    stats.expired_count >= CONFIG_GREENHOUSE_TELEMETRY_QUEUE_HIGH_WATER) {
+                ESP_LOGW(TAG, "Telemetry queue high-water mark reached: pending=%u dropped=%u expired=%u",
+                         (unsigned int)stats.pending_count, (unsigned int)stats.dropped_count,
+                         (unsigned int)stats.expired_count);
             }
             continue;
         }
