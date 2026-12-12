@@ -122,7 +122,8 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base,
         s_connection_refusal_code = -1;
         xEventGroupClearBits(s_events, MQTT_DISCONNECTED_BIT);
         xEventGroupSetBits(s_events, MQTT_CONNECTED_BIT);
-        ESP_LOGI(TAG, "Broker connection established; authenticated MQTT session is active");
+        ESP_LOGI(TAG, "Persistent MQTT session established (session_present=%d)",
+                 event->session_present);
         notify_application(GREENHOUSE_MQTT_EVENT_CONNECTED, NULL, NULL, 0);
         break;
     case MQTT_EVENT_DISCONNECTED:
@@ -251,6 +252,7 @@ esp_err_t greenhouse_mqtt_init(void)
         },
         .session = {
             .keepalive = CONFIG_GREENHOUSE_MQTT_KEEPALIVE_SECONDS,
+            .disable_clean_session = true,
             .protocol_ver = MQTT_PROTOCOL_V_3_1_1,
         },
         .network = {
