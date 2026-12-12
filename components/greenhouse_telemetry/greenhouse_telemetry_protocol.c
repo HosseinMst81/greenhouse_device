@@ -85,6 +85,28 @@ static bool metric_id_is_valid(const char *metric)
     return true;
 }
 
+static bool object_has_only_keys(const cJSON *object,
+                                 const char *const *allowed_keys,
+                                 size_t allowed_key_count)
+{
+    if (!cJSON_IsObject(object)) return false;
+    for (const cJSON *item = object->child; item != NULL; item = item->next) {
+        if (item->string == NULL) return false;
+        bool allowed = false;
+        for (size_t index = 0; index < allowed_key_count; ++index) {
+            if (strcmp(item->string, allowed_keys[index]) == 0) {
+                allowed = true;
+                break;
+            }
+        }
+        if (!allowed) return false;
+        for (const cJSON *previous = object->child; previous != item; previous = previous->next) {
+            if (previous->string != NULL && strcmp(previous->string, item->string) == 0) return false;
+        }
+    }
+    return true;
+}
+
 esp_err_t greenhouse_telemetry_build_batch_packet(
     const char *recorded_at, const greenhouse_telemetry_reading_t *readings,
     size_t reading_count, char *payload, size_t payload_size,
@@ -173,10 +195,12 @@ esp_err_t greenhouse_telemetry_parse_ack(const char *payload, size_t payload_len
     const cJSON *outcome = cJSON_GetObjectItemCaseSensitive(root, "outcome");
     const cJSON *reason = cJSON_GetObjectItemCaseSensitive(root, "reason");
     const cJSON *rejected = cJSON_GetObjectItemCaseSensitive(root, "rejected");
+    static const char *const ack_keys[] = {"version", "recordedAt", "outcome", "reason", "rejected"};
     esp_err_t result = ESP_ERR_INVALID_RESPONSE;
     greenhouse_telemetry_ack_message_t parsed = {0};
 
-    if (!cJSON_IsNumber(version) || version->valuedouble != 1.0 ||
+    if (!object_has_only_keys(root, ack_keys, sizeof(ack_keys) / sizeof(ack_keys[0])) ||
+        !cJSON_IsNumber(version) || version->valuedouble != 1.0 ||
         !cJSON_IsString(recorded_at) ||
         !greenhouse_time_is_valid_utc_timestamp(recorded_at->valuestring) ||
         !cJSON_IsString(outcome)) {
@@ -198,7 +222,7 @@ esp_err_t greenhouse_telemetry_parse_ack(const char *payload, size_t payload_len
         memcpy(parsed.reason, reason->valuestring, strlen(reason->valuestring) + 1);
     }
     if (rejected != NULL) {
-        if (!cJSON_IsArray(rejected)) {
+        if (!cJSON_IsArray(rejected) || cJSON_GetArraySize(rejected) > TELEMETRY_MAX_READINGS) {
             goto cleanup;
         }
         parsed.has_rejected = true;
@@ -208,10 +232,14 @@ esp_err_t greenhouse_telemetry_parse_ack(const char *payload, size_t payload_len
             const cJSON *metric = cJSON_GetObjectItemCaseSensitive(entry, "metric");
             const cJSON *value = cJSON_GetObjectItemCaseSensitive(entry, "value");
             const cJSON *rejection_reason = cJSON_GetObjectItemCaseSensitive(entry, "reason");
-            if (!cJSON_IsObject(entry) || !cJSON_IsString(metric) ||
+            static const char *const rejected_keys[] = {"metric", "value", "reason"};
+            if (!object_has_only_keys(entry, rejected_keys,
+                                      sizeof(rejected_keys) / sizeof(rejected_keys[0])) ||
+                !cJSON_IsString(metric) || !metric_id_is_valid(metric->valuestring) ||
                 metric->valuestring == NULL || !cJSON_IsNumber(value) ||
                 !isfinite(value->valuedouble) || !cJSON_IsString(rejection_reason) ||
-                rejection_reason->valuestring == NULL) {
+                rejection_reason->valuestring == NULL ||
+                strlen(rejection_reason->valuestring) >= 64) {
                 goto cleanup;
             }
         }
