@@ -95,5 +95,16 @@ bool greenhouse_telemetry_transaction_end(
     greenhouse_telemetry_transaction_t *transaction,
     greenhouse_telemetry_transaction_state_t terminal_state);
 
-/** Publish the configured three-reading test batch and await terminal Backend ACK. */
+/** Initialize persistent queue, subscribe to ACK topic and start continuous delivery. */
+esp_err_t greenhouse_telemetry_prepare(void);
+
+/** Start the continuous delivery task and its bounded MQTT ACK handoff. */
+esp_err_t greenhouse_telemetry_start(void);
+
+/** Persist a caller-provided batch for asynchronous reliable delivery. */
+esp_err_t greenhouse_telemetry_submit_batch(
+    const char *recorded_at, const greenhouse_telemetry_reading_t *readings,
+    size_t reading_count);
+
+/** Persist the configured simulated three-reading demo batch. */
 esp_err_t greenhouse_telemetry_send_test_batch(void);
