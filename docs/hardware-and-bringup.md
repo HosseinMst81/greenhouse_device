@@ -15,6 +15,15 @@ module or development-board schematic.
 | Debug/programming | ESP-IDF serial flash and monitor workflow | Identify the board's USB/UART port from its documentation and the host OS. |
 | Sensors | No sensor driver, bus initialization or GPIO assignment is present | Sensor wiring and pin mapping are still an open hardware integration task. |
 
+## Read-only device probe
+
+The connected serial device was queried on 2026-12-12 without writing Flash.
+The probe identified an `ESP32-D0WD-V3`, silicon revision `v3.1`, 40 MHz crystal
+and 4 MiB Flash. The serial adapter enumerated as `/dev/cu.usbserial-10`. This
+confirms the silicon and Flash capacity used by the partition table; it does not
+identify the carrier-board vendor/model or any attached sensors. No sensor
+measurements or wiring were observed.
+
 The repository does not currently identify a specific DevKit, ESP32 module
 revision, regulator, power budget, antenna, connector, or enclosure. It also
 contains no electrical schematic, PCB layout, BOM, sensor model, or pinout.
@@ -104,14 +113,16 @@ The firmware startup sequence in `main/main.c` is:
 3. Initialize and start the Wi-Fi station, scan, connect and wait up to 30
    seconds for an IP address.
 4. Attempt SNTP synchronization. Existing queued records can still be retried
-   when time synchronization is unavailable; a new demo packet is not created.
+   when time synchronization is unavailable; no simulated packet is created.
 5. When Wi-Fi and time are available, issue the HTTP `GET /livez` diagnostic.
 6. Start MQTT. If connected and time is valid, publish the commissioning
    validation message and wait for the expected validation-session disconnect
    and bounded reconnect.
 7. Start the telemetry delivery task. It reconnects as needed, subscribes to
    the ACK topic and processes persisted records.
-8. When time is valid, persist one simulated three-reading demo batch.
+8. Keep the queue idle until real sensor acquisition is available. The
+   simulated demo helper is opt-in and must be used only in an isolated test
+   environment.
 
 Useful log tags include `GREENHOUSE_MAIN`, `GREENHOUSE_WIFI`, `GREENHOUSE_TIME`,
 `GREENHOUSE_HTTP`, `GREENHOUSE_MQTT`, `GREENHOUSE_VALIDATION`,

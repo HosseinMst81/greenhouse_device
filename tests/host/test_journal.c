@@ -6,7 +6,7 @@
 
 #include "greenhouse_telemetry_journal.h"
 
-#define FLASH_SIZE (128U * 1024U)
+#define FLASH_SIZE (0x270000U)
 #define SECTOR_SIZE 4096U
 
 typedef struct {
@@ -83,10 +83,14 @@ static void enqueue(greenhouse_telemetry_journal_t *journal, const char *payload
 {
     static unsigned int timestamp_millis;
     char recorded_at[25];
+    char message_id[37];
     snprintf(recorded_at, sizeof(recorded_at), "2026-12-11T00:00:00.%03uZ",
              timestamp_millis++ % 1000U);
-    assert(greenhouse_telemetry_journal_enqueue(
-        journal, recorded_at, payload, strlen(payload), id) == ESP_OK);
+    snprintf(message_id, sizeof(message_id), "550e8400-e29b-41d4-a716-%012x", timestamp_millis);
+    const esp_err_t result = greenhouse_telemetry_journal_enqueue(
+        journal, message_id, recorded_at, payload, strlen(payload), id);
+    if (result != ESP_OK) fprintf(stderr, "enqueue failed: %d id=%s at=%s\n", result, message_id, recorded_at);
+    assert(result == ESP_OK);
 }
 
 static void test_persist_reboot_and_terminal_states(void)
@@ -128,6 +132,7 @@ static void test_persist_reboot_and_terminal_states(void)
     greenhouse_telemetry_queue_record_t pending;
     assert(greenhouse_telemetry_journal_next_pending(journal, &pending) == ESP_OK);
     assert(pending.record_id == second_id);
+    assert(strncmp(pending.message_id, "550e8400-e29b-41d4-a716-", 24) == 0);
     greenhouse_telemetry_queue_stats_t stats;
     assert(greenhouse_telemetry_journal_stats(journal, &stats) == ESP_OK);
     assert(stats.pending_count == 1 && stats.completed_count == 1);
@@ -138,8 +143,9 @@ static void test_persist_reboot_and_terminal_states(void)
         GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBLISH_ACCEPTED, NULL) == ESP_OK);
     assert(greenhouse_telemetry_journal_transition(journal, second_id,
         GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBACK_RECEIVED, NULL) == ESP_OK);
-    assert(greenhouse_telemetry_journal_transition(journal, second_id,
-        GREENHOUSE_TELEMETRY_RECORD_EVENT_ACK_DROP, "INVALID_METRIC") == ESP_OK);
+    const char drop_ack[] = "{\"version\":2,\"messageId\":\"550e8400-e29b-41d4-a716-446655440000\",\"recordedAt\":\"2026-12-11T00:00:00.001Z\",\"outcome\":\"DROP\",\"reason\":\"NO_VALID_READINGS\",\"rejected\":[{\"metric\":\"co2_level\",\"value\":1200,\"reason\":\"OUT_OF_RANGE\"}]}";
+    assert(greenhouse_telemetry_journal_transition_with_diagnostic(journal, second_id,
+        GREENHOUSE_TELEMETRY_RECORD_EVENT_ACK_DROP, "NO_VALID_READINGS", drop_ack) == ESP_OK);
     free(journal);
     journal = calloc(1, sizeof(*journal));
     assert(journal != NULL);
@@ -153,7 +159,13 @@ static void test_persist_reboot_and_terminal_states(void)
         GREENHOUSE_TELEMETRY_QUEUE_MAX_RECORDS, &record_count) == ESP_OK);
     assert(record_count == 2);
     assert(records[1].state == GREENHOUSE_TELEMETRY_RECORD_DEAD_LETTER);
-    assert(strcmp(records[1].rejection_reason, "INVALID_METRIC") == 0);
+    assert(strcmp(records[1].rejection_reason, "NO_VALID_READINGS") == 0);
+    char restored_diagnostic[GREENHOUSE_TELEMETRY_QUEUE_DIAGNOSTIC_SIZE];
+    size_t diagnostic_length = 0;
+    assert(greenhouse_telemetry_journal_read_diagnostic(journal, second_id,
+        restored_diagnostic, sizeof(restored_diagnostic), &diagnostic_length) == ESP_OK);
+    assert(diagnostic_length == strlen(drop_ack));
+    assert(strcmp(restored_diagnostic, drop_ack) == 0);
     free(journal);
     free(flash);
 }
@@ -172,7 +184,7 @@ static void test_torn_enqueue_is_not_recovered(void)
     flash->fail_operation = flash->operation_count + 2;
     uint64_t torn_id = 0;
     assert(greenhouse_telemetry_journal_enqueue(
-        journal, "2026-12-11T00:00:01.000Z", "torn packet", 11, &torn_id) == ESP_FAIL);
+        journal, "550e8400-e29b-41d4-a716-000000000009", "2026-12-11T00:00:01.000Z", "torn packet", 11, &torn_id) == ESP_FAIL);
     flash->fail_operation = 0;
 
     free(journal);
@@ -235,7 +247,7 @@ static void test_storage_write_failure_and_committed_crc_corruption(void)
     flash->fail_operation = flash->operation_count + 1;
     uint64_t id = 0;
     assert(greenhouse_telemetry_journal_enqueue(
-        journal, "2026-12-11T00:00:00.100Z", "not-written", 11, &id) == ESP_FAIL);
+        journal, "550e8400-e29b-41d4-a716-000000000001", "2026-12-11T00:00:00.100Z", "not-written", 11, &id) == ESP_FAIL);
     flash->fail_operation = 0;
     free(journal);
     journal = calloc(1, sizeof(*journal));
@@ -245,7 +257,7 @@ static void test_storage_write_failure_and_committed_crc_corruption(void)
     assert(greenhouse_telemetry_journal_stats(journal, &stats) == ESP_OK);
     assert(stats.pending_count == 0);
     assert(greenhouse_telemetry_journal_enqueue(
-        journal, "2026-12-11T00:00:00.101Z", "crc-protected-packet", 20, &id) == ESP_OK);
+        journal, "550e8400-e29b-41d4-a716-000000000002", "2026-12-11T00:00:00.101Z", "crc-protected-packet", 20, &id) == ESP_OK);
 
     const char needle[] = "crc-protected-packet";
     size_t found = FLASH_SIZE;
@@ -282,7 +294,7 @@ static void test_partial_record_header_is_not_published(void)
     flash->fail_operation = flash->operation_count + 1;
     uint64_t torn_id = 0;
     assert(greenhouse_telemetry_journal_enqueue(
-        journal, "2026-12-11T00:00:01.000Z", "partial-header", 14, &torn_id) == ESP_FAIL);
+        journal, "550e8400-e29b-41d4-a716-000000000003", "2026-12-11T00:00:01.000Z", "partial-header", 14, &torn_id) == ESP_FAIL);
     flash->fail_operation = 0;
     free(journal);
     journal = calloc(1, sizeof(*journal));
@@ -298,32 +310,35 @@ static void test_partial_record_header_is_not_published(void)
     free(flash);
 }
 
-static void test_recorded_at_watermark_survives_reboot_and_compaction(void)
+static void test_message_id_identity_is_independent_of_recorded_at(void)
 {
     fake_flash_t *flash = malloc(sizeof(*flash));
     greenhouse_telemetry_journal_t *journal = calloc(1, sizeof(*journal));
     assert(flash != NULL && journal != NULL);
     init_flash(flash);
     init_journal(journal, flash);
-    uint64_t id = 0;
+    uint64_t first_id = 0;
+    uint64_t same_timestamp_id = 0;
     assert(greenhouse_telemetry_journal_enqueue(
-        journal, "2026-12-11T00:00:00.100Z", "first", 5, &id) == ESP_OK);
+        journal, "not-a-uuid", "2026-12-11T00:00:00.100Z", "invalid identity", 16, &first_id) == ESP_ERR_INVALID_ARG);
     assert(greenhouse_telemetry_journal_enqueue(
-        journal, "2026-12-11T00:00:00.100Z", "duplicate timestamp", 19, &id) == ESP_ERR_INVALID_ARG);
+        journal, "550e8400-e29b-41d4-a716-000000000004", "2026-12-11T00:00:00.100Z", "first", 5, &first_id) == ESP_OK);
     assert(greenhouse_telemetry_journal_enqueue(
-        journal, "2026-12-11T00:00:00.099Z", "older timestamp", 15, &id) == ESP_ERR_INVALID_ARG);
+        journal, "550e8400-e29b-41d4-a716-000000000005", "2026-12-11T00:00:00.100Z", "same timestamp", 13, &same_timestamp_id) == ESP_OK);
+    assert(greenhouse_telemetry_journal_enqueue(
+        journal, "550e8400-e29b-41d4-a716-000000000004", "2026-12-11T00:00:00.099Z", "duplicate ID", 12, &first_id) == ESP_ERR_INVALID_ARG);
 
-    assert(greenhouse_telemetry_journal_transition(journal, id,
+    assert(greenhouse_telemetry_journal_transition(journal, same_timestamp_id,
         GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBLISH_STARTED, NULL) == ESP_OK);
-    assert(greenhouse_telemetry_journal_transition(journal, id,
+    assert(greenhouse_telemetry_journal_transition(journal, same_timestamp_id,
         GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBLISH_ACCEPTED, NULL) == ESP_OK);
-    assert(greenhouse_telemetry_journal_transition(journal, id,
+    assert(greenhouse_telemetry_journal_transition(journal, same_timestamp_id,
         GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBACK_RECEIVED, NULL) == ESP_OK);
-    assert(greenhouse_telemetry_journal_transition(journal, id,
+    assert(greenhouse_telemetry_journal_transition(journal, same_timestamp_id,
         GREENHOUSE_TELEMETRY_RECORD_EVENT_ACK_DONE, NULL) == ESP_OK);
     uint64_t second_id = 0;
     assert(greenhouse_telemetry_journal_enqueue(
-        journal, "2026-12-11T00:00:00.101Z", "second", 6, &second_id) == ESP_OK);
+        journal, "550e8400-e29b-41d4-a716-000000000006", "2026-12-11T00:00:00.101Z", "second", 6, &second_id) == ESP_OK);
     for (size_t iteration = 0; iteration < 220; ++iteration) {
         assert(greenhouse_telemetry_journal_transition(journal, second_id,
             GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBLISH_STARTED, NULL) == ESP_OK);
@@ -340,10 +355,14 @@ static void test_recorded_at_watermark_survives_reboot_and_compaction(void)
     assert(journal != NULL);
     init_journal(journal, flash);
     assert(greenhouse_telemetry_journal_enqueue(
-        journal, "2026-12-11T00:00:00.101Z", "duplicate after reboot", 22, &id) == ESP_ERR_INVALID_ARG);
+        journal, "550e8400-e29b-41d4-a716-000000000004", "2026-12-11T00:00:00.099Z", "duplicate ID", 12, &first_id) == ESP_ERR_INVALID_ARG);
+    greenhouse_telemetry_queue_record_t pending;
+    assert(greenhouse_telemetry_journal_next_pending(journal, &pending) == ESP_OK);
+    assert(pending.record_id == first_id);
+    assert(strcmp(pending.message_id, "550e8400-e29b-41d4-a716-000000000004") == 0);
     assert(greenhouse_telemetry_journal_enqueue(
-        journal, "2026-12-11T00:00:00.102Z", "next timestamp", 15, &id) == ESP_OK);
-    assert(id > second_id);
+        journal, "550e8400-e29b-41d4-a716-000000000007", "2026-12-11T00:00:00.101Z", "same sample time", 15, &first_id) == ESP_OK);
+    assert(first_id > second_id);
     free(journal);
     free(flash);
 }
@@ -361,8 +380,10 @@ static void test_queue_limit_and_corrupt_partition_protection(void)
         snprintf(payload, sizeof(payload), "packet-%02u", (unsigned int)index);
         enqueue(journal, payload, &id);
     }
-    assert(greenhouse_telemetry_journal_enqueue(
-        journal, "2026-12-11T00:00:01.000Z", "overflow", 8, &id) == ESP_ERR_NO_MEM);
+    const esp_err_t overflow_result = greenhouse_telemetry_journal_enqueue(
+        journal, "550e8400-e29b-41d4-a716-0000000000ff", "2026-12-11T00:00:01.000Z", "overflow", 8, &id);
+    if (overflow_result != ESP_ERR_NO_MEM) fprintf(stderr, "overflow returned %d\n", overflow_result);
+    assert(overflow_result == ESP_ERR_NO_MEM);
 
     free(journal);
     journal = calloc(1, sizeof(*journal));
@@ -378,6 +399,48 @@ static void test_queue_limit_and_corrupt_partition_protection(void)
     free(flash);
 }
 
+static void test_byte_capacity_reserves_terminal_ack(void)
+{
+    fake_flash_t *flash = malloc(sizeof(*flash));
+    greenhouse_telemetry_journal_t *journal = calloc(1, sizeof(*journal));
+    char *payload = malloc(GREENHOUSE_TELEMETRY_QUEUE_MAX_PACKET_SIZE);
+    assert(flash != NULL && journal != NULL && payload != NULL);
+    memset(payload, 'p', GREENHOUSE_TELEMETRY_QUEUE_MAX_PACKET_SIZE);
+    init_flash(flash);
+    init_journal(journal, flash);
+    size_t accepted = 0;
+    esp_err_t result = ESP_OK;
+    uint64_t first_id = 0;
+    for (size_t index = 0; index < GREENHOUSE_TELEMETRY_QUEUE_MAX_RECORDS; ++index) {
+        char message_id[37];
+        snprintf(message_id, sizeof(message_id), "550e8400-e29b-41d4-a716-%012x", (unsigned int)(0x100U + index));
+        uint64_t record_id = 0;
+        result = greenhouse_telemetry_journal_enqueue(journal, message_id,
+            "2026-12-11T00:00:00.000Z", payload,
+            GREENHOUSE_TELEMETRY_QUEUE_MAX_PACKET_SIZE, &record_id);
+        if (result != ESP_OK) break;
+        if (accepted == 0) first_id = record_id;
+        accepted++;
+    }
+    assert(result == ESP_ERR_NO_MEM);
+    assert(accepted > 0 && accepted < GREENHOUSE_TELEMETRY_QUEUE_MAX_RECORDS);
+    greenhouse_telemetry_queue_stats_t stats;
+    assert(greenhouse_telemetry_journal_stats(journal, &stats) == ESP_OK);
+    assert(stats.pending_count == accepted);
+    greenhouse_telemetry_queue_record_t pending;
+    assert(greenhouse_telemetry_journal_next_pending(journal, &pending) == ESP_OK);
+    assert(pending.record_id == first_id);
+    char *restored = malloc(GREENHOUSE_TELEMETRY_QUEUE_MAX_PACKET_SIZE + 1U);
+    assert(restored != NULL);
+    assert(greenhouse_telemetry_journal_read_payload(journal, first_id, restored,
+        GREENHOUSE_TELEMETRY_QUEUE_MAX_PACKET_SIZE + 1U, NULL) == ESP_OK);
+    assert(memcmp(restored, payload, GREENHOUSE_TELEMETRY_QUEUE_MAX_PACKET_SIZE) == 0);
+    free(restored);
+    free(payload);
+    free(journal);
+    free(flash);
+}
+
 static void test_compaction_and_recovery_after_interrupted_bank_switch(void)
 {
     fake_flash_t *flash = malloc(sizeof(*flash));
@@ -386,7 +449,20 @@ static void test_compaction_and_recovery_after_interrupted_bank_switch(void)
     init_flash(flash);
     init_journal(journal, flash);
     uint64_t id = 0;
+    uint64_t dead_letter_id = 0;
     enqueue(journal, "compaction-payload", &id);
+    enqueue(journal, "dead-letter-payload", &dead_letter_id);
+    char diagnostic[7001];
+    memset(diagnostic, 'd', sizeof(diagnostic) - 1U);
+    diagnostic[sizeof(diagnostic) - 1U] = '\0';
+    assert(greenhouse_telemetry_journal_transition(journal, dead_letter_id,
+        GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBLISH_STARTED, NULL) == ESP_OK);
+    assert(greenhouse_telemetry_journal_transition(journal, dead_letter_id,
+        GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBLISH_ACCEPTED, NULL) == ESP_OK);
+    assert(greenhouse_telemetry_journal_transition(journal, dead_letter_id,
+        GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBACK_RECEIVED, NULL) == ESP_OK);
+    assert(greenhouse_telemetry_journal_transition_with_diagnostic(journal, dead_letter_id,
+        GREENHOUSE_TELEMETRY_RECORD_EVENT_ACK_DROP, "NO_VALID_READINGS", diagnostic) == ESP_OK);
     for (size_t iteration = 0; iteration < 220; ++iteration) {
         assert(greenhouse_telemetry_journal_transition(journal, id,
             GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBLISH_STARTED, NULL) == ESP_OK);
@@ -435,6 +511,12 @@ static void test_compaction_and_recovery_after_interrupted_bank_switch(void)
     assert(greenhouse_telemetry_journal_read_payload(
         journal, id, restored, sizeof(restored), NULL) == ESP_OK);
     assert(strcmp(restored, "compaction-payload") == 0);
+    char restored_diagnostic[7001];
+    size_t restored_diagnostic_length = 0;
+    assert(greenhouse_telemetry_journal_read_diagnostic(journal, dead_letter_id,
+        restored_diagnostic, sizeof(restored_diagnostic), &restored_diagnostic_length) == ESP_OK);
+    assert(restored_diagnostic_length == strlen(diagnostic));
+    assert(strcmp(restored_diagnostic, diagnostic) == 0);
     free(journal);
     free(flash);
 }
@@ -446,8 +528,9 @@ int main(void)
     test_reboot_converts_inflight_to_retry();
     test_storage_write_failure_and_committed_crc_corruption();
     test_partial_record_header_is_not_published();
-    test_recorded_at_watermark_survives_reboot_and_compaction();
+    test_message_id_identity_is_independent_of_recorded_at();
     test_queue_limit_and_corrupt_partition_protection();
+    test_byte_capacity_reserves_terminal_ack();
     test_compaction_and_recovery_after_interrupted_bank_switch();
     puts("PASS: durable journal persistence, reboot, terminal outcomes, torn writes, capacity, and compaction recovery");
     return 0;

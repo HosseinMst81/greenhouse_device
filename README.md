@@ -2,9 +2,9 @@
 
 ESP32 firmware for connecting a greenhouse device to the Smart Greenhouse
 Backend. The firmware currently provides Wi-Fi connectivity, UTC time sync,
-MQTT commissioning, and a flash-backed telemetry delivery queue. It includes a
-simulated telemetry batch for bring-up; physical sensor acquisition is not yet
-implemented.
+MQTT commissioning, and a flash-backed telemetry delivery queue. An opt-in
+simulated batch helper is available for isolated bring-up tests; physical sensor
+acquisition is not yet implemented.
 
 This guide is the starting point for firmware developers and hardware
 integrators. It describes the checked-in implementation. Hardware details that
@@ -20,8 +20,8 @@ have not been confirmed are called out explicitly rather than guessed.
 | Network | Wi-Fi station mode; configure a 2.4 GHz network |
 | Transport | MQTT 3.1.1, QoS 1, TLS and certificate verification enabled by default |
 | Identity | Backend-provisioned Device UUID and Device API key |
-| Telemetry | Version-1 batch protocol, persistent local journal, background delivery and terminal Backend ACK handling |
-| Sensors | No physical sensor drivers or GPIO/I²C/SPI pin assignments are present; current three-reading batch is simulated |
+| Telemetry | Backend Protocol v2, UUIDv4 packet identity, persistent local journal, background delivery and terminal ACK handling |
+| Sensors | No physical sensor drivers or GPIO/I²C/SPI pin assignments are present; no simulated values are published during normal startup |
 | Hardware acceptance | Host tests exist; physical power-loss, Wi-Fi, broker and sensor acceptance must be run on the target board |
 
 The repository does not identify the exact ESP32 module/development-board model,
@@ -67,8 +67,8 @@ flowchart TD
 
 `PUBACK` means the MQTT broker accepted the QoS 1 publish. Only the matching
 application-level Backend outcome completes or dead-letters a record. The
-delivery task processes one application packet at a time because the current
-Backend ACK contract correlates by `recordedAt` and has no stable packet ID.
+delivery task processes one application packet at a time and correlates terminal
+Backend ACKs using the immutable UUIDv4 `messageId` stored with each packet.
 
 ## Repository map
 
@@ -84,6 +84,8 @@ Backend ACK contract correlates by `recordedAt` and has no stable packet ID.
 | `docs/commissioning.md` | Backend provisioning and commissioning workflow |
 | `docs/hardware-and-bringup.md` | Hardware facts, bench setup and first-flash procedure |
 | `docs/telemetry-delivery-reliability.md` | Queue format, delivery semantics, recovery and limitations |
+| `docs/physical-acceptance-runbook.md` | Repeatable physical, Backend and fault-injection acceptance procedure |
+| `docs/acceptance-evidence.md` | Requirement-to-evidence matrix and final acceptance gates |
 | `tests/host/` | Native host-side protocol and journal tests |
 
 Component guides sit beside their implementation. Public interfaces are under
@@ -170,10 +172,13 @@ component guide.
 
 ## Telemetry contract
 
-The device publishes one version-1 JSON batch to
+The device publishes a version-2 JSON batch to
 `devices/{deviceId}/telemetry` at QoS 1 and subscribes to
-`devices/{deviceId}/ack` at QoS 1. The Backend ACK must echo the exact
-`recordedAt` timestamp and provide `outcome: DONE` or `outcome: DROP`.
+`devices/{deviceId}/ack` at QoS 1. Each batch gets a canonical UUIDv4
+`messageId` before it is committed to Flash. Retries publish the exact persisted
+packet. A terminal ACK must carry the same `messageId`; `recordedAt` is sample
+time and is not used for correlation. See the authoritative [Backend Telemetry
+Protocol v2](https://github.com/HosseinMst81/Smart-Greenhouse-Platform-/blob/integration/backend/doc/Telemetry-Protocol-v2.md).
 
 The current demo batch is:
 
@@ -185,7 +190,8 @@ The current demo batch is:
 
 These are simulated values, not readings from attached sensors. Future sensor
 integration should call `greenhouse_telemetry_submit_batch()` with a valid UTC
-timestamp and 1–32 unique metric readings. The function returns after the packet
+timestamp and 1–32 unique metric readings. The function generates a new UUIDv4
+for every newly submitted batch and returns after the packet
 has been validated and committed to the local queue; background delivery then
 handles MQTT and Backend acknowledgements.
 

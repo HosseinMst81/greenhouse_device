@@ -92,6 +92,7 @@ esp_err_t greenhouse_telemetry_queue_init(void)
 }
 
 esp_err_t greenhouse_telemetry_queue_enqueue(
+    const char *message_id,
     const char *recorded_at,
     const char *payload,
     size_t payload_length,
@@ -100,7 +101,7 @@ esp_err_t greenhouse_telemetry_queue_enqueue(
     if (s_queue_mutex == NULL || !s_journal.initialized) return ESP_ERR_INVALID_STATE;
     xSemaphoreTake(s_queue_mutex, portMAX_DELAY);
     const esp_err_t error = greenhouse_telemetry_journal_enqueue(
-        &s_journal, recorded_at, payload, payload_length, record_id);
+        &s_journal, message_id, recorded_at, payload, payload_length, record_id);
     if (error == ESP_OK) {
         ESP_LOGI(TAG, "Record persisted: record_id=%llu bytes=%u",
                  (unsigned long long)*record_id, (unsigned int)payload_length);
@@ -146,6 +147,38 @@ esp_err_t greenhouse_telemetry_queue_transition(
         ESP_LOGE(TAG, "Record state commit failed: record_id=%llu error=%s",
                  (unsigned long long)record_id, esp_err_to_name(error));
     }
+    xSemaphoreGive(s_queue_mutex);
+    return error;
+}
+
+esp_err_t greenhouse_telemetry_queue_transition_with_diagnostic(
+    uint64_t record_id,
+    greenhouse_telemetry_record_event_t event,
+    const char *reason,
+    const char *diagnostic)
+{
+    if (s_queue_mutex == NULL || !s_journal.initialized) return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_queue_mutex, portMAX_DELAY);
+    const esp_err_t error = greenhouse_telemetry_journal_transition_with_diagnostic(
+        &s_journal, record_id, event, reason, diagnostic);
+    if (error != ESP_OK) {
+        ESP_LOGE(TAG, "Record state commit failed: record_id=%llu error=%s",
+                 (unsigned long long)record_id, esp_err_to_name(error));
+    }
+    xSemaphoreGive(s_queue_mutex);
+    return error;
+}
+
+esp_err_t greenhouse_telemetry_queue_read_diagnostic(
+    uint64_t record_id,
+    char *diagnostic,
+    size_t diagnostic_capacity,
+    size_t *diagnostic_length)
+{
+    if (s_queue_mutex == NULL || !s_journal.initialized) return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_queue_mutex, portMAX_DELAY);
+    const esp_err_t error = greenhouse_telemetry_journal_read_diagnostic(
+        &s_journal, record_id, diagnostic, diagnostic_capacity, diagnostic_length);
     xSemaphoreGive(s_queue_mutex);
     return error;
 }

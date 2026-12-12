@@ -58,15 +58,15 @@ verification must remain enabled.
    IP address. Wi-Fi unavailability is logged; persisted telemetry remains on
    flash.
 4. Attempt SNTP synchronization. The firmware can deliver previously queued
-   packets without a fresh time sync, but it does not create a new timestamped
-   demo batch unless time is valid.
+   packets without a fresh time sync, but it does not create a new telemetry
+   packet until a sensor task submits a sample.
 5. When both Wi-Fi and time are available, issue HTTP `GET /livez` as a
    diagnostic. A failed health check is logged and does not itself stop MQTT.
 6. Initialize and start MQTT 3.1.1. TLS and certificate verification are on by
    default. The Device uses a persistent MQTT session (`cleanSession=false`);
    automatic client reconnect is disabled because the application controls
    bounded retries.
-7. If MQTT is connected and UTC time is valid, publish the version-1
+7. If MQTT is connected and UTC time is valid, publish the version-1 commissioning
    `connectivity_check` validation message to
    `devices/{deviceId}/validation` at QoS 1. Wait for PUBACK, then for the
    expected Backend validation-session disconnect, then reconnect with the
@@ -74,8 +74,10 @@ verification must remain enabled.
 8. Start the durable telemetry delivery task. It reconnects when necessary,
    subscribes to `devices/{deviceId}/ack` at QoS 1, and requires a successful
    SUBACK before publishing telemetry.
-9. If UTC time is valid, persist the current simulated three-reading demo
-   packet. The delivery task publishes it asynchronously.
+9. Leave the queue idle until a real sensor acquisition task calls
+   `greenhouse_telemetry_submit_batch()`. The simulated
+   `greenhouse_telemetry_send_test_batch()` helper is available for an explicitly
+   isolated test environment and is not invoked during normal startup.
 
 The MQTT component owns transport lifecycle and QoS acknowledgements. The
 validation component owns the commissioning message and expected session
@@ -88,7 +90,8 @@ Publish topic: `devices/{deviceId}/telemetry`, QoS 1.
 
 ```json
 {
-  "version": 1,
+  "version": 2,
+  "messageId": "550e8400-e29b-41d4-a716-446655440000",
   "recordedAt": "2026-12-11T00:00:00.000Z",
   "readings": [
     { "metric": "temp_ambient_1", "value": 24.5 },
@@ -98,19 +101,19 @@ Publish topic: `devices/{deviceId}/telemetry`, QoS 1.
 }
 ```
 
-The ACK topic is `devices/{deviceId}/ack`, QoS 1. The version-1 ACK envelope
-contains required `version`, `recordedAt` and `outcome` fields. `outcome` is
-`DONE` or `DROP`; optional `reason` and `rejected` fields carry Backend
-rejection information. Unknown keys and malformed rejection entries are
-rejected by the firmware parser.
+The ACK topic is `devices/{deviceId}/ack`, QoS 1. The version-2 ACK envelope
+contains `version`, `messageId`, `recordedAt`, and `outcome` (`DONE` or `DROP`).
+Optional `reason` and `rejected` fields carry Backend rejection information.
+Unknown keys, malformed rejection entries, unsupported versions and invalid
+UUIDs are rejected. The device accepts an ACK only when its `messageId` exactly
+matches the persisted in-flight packet on the device-specific topic. The
+timestamp is validated but never used as an identity.
 
-The ACK contract has no packet/message ID. The firmware accepts an ACK only
-when it arrives on the device-specific ACK topic and its `recordedAt` exactly
-matches the one in the single in-flight packet. This timestamp correlation
-cannot distinguish two packets for the same Device that share an identical
-timestamp. Do not add concurrent in-flight publishes or change the packet/ACK
-shape without coordinating a versioned contract and idempotency behavior with
-the Backend team.
+Every new batch gets a new UUIDv4 before it is persisted. All retries preserve
+the original packet bytes, including `messageId`, timestamp and readings. The
+journal format was upgraded to v2; existing v1 journal banks fail closed and
+must be drained against the old Backend or preserved for controlled review
+before a firmware upgrade. See the [Backend Protocol v2 contract](https://github.com/HosseinMst81/Smart-Greenhouse-Platform-/blob/integration/backend/doc/Telemetry-Protocol-v2.md).
 
 A broker PUBACK confirms broker receipt only. The firmware waits for the
 matching application-level `DONE` or `DROP` before committing a terminal queue
@@ -139,6 +142,6 @@ Host tests validate protocol construction/parsing, lifecycle rules, journal
 persistence, recovery after simulated interrupted writes, capacity and
 compaction. They do not prove that the actual ESP32 flash, network, broker,
 Backend worker or physical board behaves correctly. After a successful
-commissioning run, verify the records in Backend telemetry history. Physical
+commissioning run with real sensor acquisition enabled, verify the records in Backend telemetry history. Physical
 power-loss testing and target-board acceptance remain required; sensor
 acquisition is not implemented in this firmware yet.

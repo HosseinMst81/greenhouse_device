@@ -74,13 +74,5 @@ void app_main(void)
         return;
     }
 
-    if (time_error == ESP_OK) {
-        const esp_err_t telemetry_error = greenhouse_telemetry_send_test_batch();
-        if (telemetry_error != ESP_OK) {
-            ESP_LOGE(TAG, "Demo telemetry batch was not persisted: %s (0x%x)",
-                     esp_err_to_name(telemetry_error), (unsigned int)telemetry_error);
-        } else {
-            ESP_LOGI(TAG, "Demo telemetry batch is durably queued; background delivery continues");
-        }
-    }
+    ESP_LOGI(TAG, "Telemetry delivery is ready; waiting for a real sensor acquisition task to submit measurements");
 }

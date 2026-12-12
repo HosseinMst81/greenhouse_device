@@ -1,6 +1,6 @@
 # Greenhouse telemetry component
 
-This component validates and serializes version-1 telemetry batches, commits
+This component validates and serializes version-2 telemetry batches, commits
 immutable packets to the flash-backed journal, and runs a background MQTT
 delivery task. It does not acquire physical sensor readings or schedule periodic
 sampling.
@@ -55,11 +55,18 @@ Publish topic: `devices/{deviceId}/telemetry`, QoS 1.
 
 ACK topic: `devices/{deviceId}/ack`, QoS 1 subscription.
 
-The version-1 Backend ACK must contain `version`, exact `recordedAt`, and
+The version-2 Backend ACK contains `version`, `messageId`, `recordedAt`, and
 `outcome` (`DONE` or `DROP`). Optional `reason` and `rejected` fields provide
-rejection diagnostics. The ACK has no message ID, so this implementation allows
-one application packet in flight and correlates by exact topic and timestamp.
-A broker PUBACK is not Backend persistence confirmation.
+rejection diagnostics. Firmware correlates by exact topic and `messageId`; it
+validates `recordedAt` but never uses it as identity. The complete DROP ACK JSON
+is retained in the journal's dead-letter diagnostic field. A broker PUBACK is
+not Backend persistence confirmation.
+
+The journal format is version 2. Existing version-1 journal banks are rejected
+without erasure because their packets lack a trustworthy stable identity and
+cannot safely be replayed to the v2-only Backend. Before upgrading a device with
+existing v1 queue data, drain it against the old Backend or preserve it for
+controlled offline review; do not erase the telemetry partition casually.
 
 ## Configuration
 

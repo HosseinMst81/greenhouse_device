@@ -18,7 +18,7 @@
 #define MQTT_PUBLISHED_BIT BIT2
 #define MQTT_SUBSCRIBED_BIT BIT3
 #define MQTT_RX_TOPIC_MAX 128
-#define MQTT_RX_PAYLOAD_MAX 1024
+#define MQTT_RX_PAYLOAD_MAX 8192
 
 static const char *TAG = "GREENHOUSE_MQTT";
 static esp_mqtt_client_handle_t s_client;
@@ -390,8 +390,9 @@ esp_err_t greenhouse_mqtt_subscribe(const char *topic, int qos, uint32_t timeout
         ESP_LOGE(TAG, "MQTT SUBACK timed out for %s", topic);
         return ESP_ERR_TIMEOUT;
     }
-    if (s_last_suback_code < 0 || s_last_suback_code > 2) {
-        ESP_LOGE(TAG, "Broker rejected subscription to %s", topic);
+    if (s_last_suback_code != qos) {
+        ESP_LOGE(TAG, "Broker did not grant requested qos=%d for %s (granted=%d)",
+                 qos, topic, s_last_suback_code);
         return ESP_ERR_NOT_ALLOWED;
     }
     ESP_LOGI(TAG, "Subscribed to %s at qos=%d", topic, s_last_suback_code);

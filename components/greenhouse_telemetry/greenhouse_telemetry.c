@@ -16,8 +16,8 @@
 
 #define TELEMETRY_MAX_PACKET_SIZE GREENHOUSE_TELEMETRY_QUEUE_MAX_PACKET_SIZE
 #define TELEMETRY_ACK_TOPIC_MAX 128
-#define TELEMETRY_ACK_PAYLOAD_MAX 1024
-#define TELEMETRY_ACK_QUEUE_DEPTH 4
+#define TELEMETRY_ACK_PAYLOAD_MAX 8192
+#define TELEMETRY_ACK_QUEUE_DEPTH 2
 #define TELEMETRY_DISCONNECTED_BIT BIT0
 
 static const char *TAG = "GREENHOUSE_TELEMETRY";
@@ -53,6 +53,14 @@ static void telemetry_mqtt_event_handler(const greenhouse_mqtt_event_t *event,
 {
     (void)context;
     if (event == NULL) return;
+    if (event->type == GREENHOUSE_MQTT_EVENT_CONNECTED) {
+        portENTER_CRITICAL(&s_connection_mux);
+        s_connection_generation++;
+        s_subscribed = false;
+        portEXIT_CRITICAL(&s_connection_mux);
+        xEventGroupClearBits(s_connection_events, TELEMETRY_DISCONNECTED_BIT);
+        return;
+    }
     if (event->type == GREENHOUSE_MQTT_EVENT_DISCONNECTED) {
         portENTER_CRITICAL(&s_connection_mux);
         s_connection_generation++;
@@ -69,15 +77,20 @@ static void telemetry_mqtt_event_handler(const greenhouse_mqtt_event_t *event,
         ESP_LOGW(TAG, "Discarding oversized or empty application ACK envelope");
         return;
     }
-    telemetry_ack_envelope_t envelope = {0};
-    envelope.topic_length = topic_length;
-    envelope.payload_length = event->payload_length;
-    memcpy(envelope.topic, event->topic, topic_length + 1);
-    memcpy(envelope.payload, event->payload, event->payload_length);
-    envelope.payload[event->payload_length] = '\0';
-    if (xQueueSend(s_ack_queue, &envelope, 0) != pdTRUE) {
+    telemetry_ack_envelope_t *envelope = calloc(1, sizeof(*envelope));
+    if (envelope == NULL) {
+        ESP_LOGW(TAG, "Unable to allocate bounded Backend ACK handoff buffer");
+        return;
+    }
+    envelope->topic_length = topic_length;
+    envelope->payload_length = event->payload_length;
+    memcpy(envelope->topic, event->topic, topic_length + 1);
+    memcpy(envelope->payload, event->payload, event->payload_length);
+    envelope->payload[event->payload_length] = '\0';
+    if (xQueueSend(s_ack_queue, envelope, 0) != pdTRUE) {
         ESP_LOGW(TAG, "ACK handoff queue full; terminal ACK will be recovered by telemetry retry");
     }
+    free(envelope);
 }
 
 static esp_err_t build_topic(char *topic, size_t topic_size, const char *suffix)
@@ -152,38 +165,60 @@ static void commit_transition_until_success(
     }
 }
 
+static void commit_drop_until_success(
+    uint64_t record_id,
+    const greenhouse_telemetry_ack_message_t *ack,
+    const char *diagnostic)
+{
+    const char *reason = ack->has_reason ? ack->reason : "BACKEND_DROP";
+    for (;;) {
+        const esp_err_t error = greenhouse_telemetry_queue_transition_with_diagnostic(
+            record_id, GREENHOUSE_TELEMETRY_RECORD_EVENT_ACK_DROP,
+            reason, diagnostic);
+        if (error == ESP_OK) return;
+        ESP_LOGE(TAG, "Durable DROP diagnostic commit is pending retry: record_id=%llu error=%s",
+                 (unsigned long long)record_id, esp_err_to_name(error));
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+}
+
 static esp_err_t wait_for_terminal_ack(const greenhouse_telemetry_queue_record_t *record,
-                                       greenhouse_telemetry_ack_message_t *accepted_ack)
+                                       greenhouse_telemetry_ack_message_t *accepted_ack,
+                                       telemetry_ack_envelope_t **accepted_envelope)
 {
     char expected_topic[TELEMETRY_ACK_TOPIC_MAX];
     esp_err_t error = build_topic(expected_topic, sizeof(expected_topic), "ack");
     if (error != ESP_OK) return error;
     const TickType_t started = xTaskGetTickCount();
     const TickType_t timeout = pdMS_TO_TICKS(CONFIG_GREENHOUSE_TELEMETRY_ACK_TIMEOUT_MS);
+    telemetry_ack_envelope_t *envelope = malloc(sizeof(*envelope));
+    if (envelope == NULL) return ESP_ERR_NO_MEM;
     while ((xTaskGetTickCount() - started) < timeout) {
         if ((xEventGroupGetBits(s_connection_events) & TELEMETRY_DISCONNECTED_BIT) != 0) {
+            free(envelope);
             return ESP_ERR_INVALID_STATE;
         }
-        telemetry_ack_envelope_t envelope;
-        if (xQueueReceive(s_ack_queue, &envelope, pdMS_TO_TICKS(250)) != pdTRUE) continue;
-        if (strcmp(envelope.topic, expected_topic) != 0) {
+        if (xQueueReceive(s_ack_queue, envelope, pdMS_TO_TICKS(250)) != pdTRUE) continue;
+        if (strcmp(envelope->topic, expected_topic) != 0) {
             ESP_LOGW(TAG, "Ignoring ACK received on an unexpected topic");
             continue;
         }
         greenhouse_telemetry_ack_message_t ack;
-        error = greenhouse_telemetry_parse_ack(envelope.payload, envelope.payload_length, &ack);
+        error = greenhouse_telemetry_parse_ack(envelope->payload, envelope->payload_length, &ack);
         if (error != ESP_OK) {
             ESP_LOGW(TAG, "Ignoring malformed or unsupported Backend ACK: %s", esp_err_to_name(error));
             continue;
         }
-        if (strcmp(record->recorded_at, ack.recorded_at) != 0) {
-            ESP_LOGW(TAG, "Ignoring unrelated or delayed ACK: record_id=%llu ack_recordedAt=%s",
-                     (unsigned long long)record->record_id, ack.recorded_at);
+        if (strcmp(record->message_id, ack.message_id) != 0) {
+            ESP_LOGW(TAG, "Ignoring unrelated or delayed ACK: record_id=%llu ack_messageId=%s",
+                     (unsigned long long)record->record_id, ack.message_id);
             continue;
         }
         *accepted_ack = ack;
+        *accepted_envelope = envelope;
         return ESP_OK;
     }
+    free(envelope);
     return ESP_ERR_TIMEOUT;
 }
 
@@ -273,14 +308,17 @@ static void telemetry_delivery_task(void *argument)
             record.record_id, GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBACK_RECEIVED, NULL);
 
         greenhouse_telemetry_ack_message_t ack;
-        error = wait_for_terminal_ack(&record, &ack);
+        telemetry_ack_envelope_t *ack_envelope = NULL;
+        error = wait_for_terminal_ack(&record, &ack, &ack_envelope);
         if (error == ESP_OK) {
             const bool done = ack.outcome == GREENHOUSE_TELEMETRY_ACK_DONE;
-            commit_transition_until_success(
-                record.record_id,
-                done ? GREENHOUSE_TELEMETRY_RECORD_EVENT_ACK_DONE
-                     : GREENHOUSE_TELEMETRY_RECORD_EVENT_ACK_DROP,
-                ack.has_reason ? ack.reason : (done ? NULL : "BACKEND_DROP"));
+            if (done) {
+                commit_transition_until_success(
+                    record.record_id, GREENHOUSE_TELEMETRY_RECORD_EVENT_ACK_DONE, NULL);
+            } else {
+                commit_drop_until_success(record.record_id, &ack, ack_envelope->payload);
+            }
+            free(ack_envelope);
             if (done) {
                 ESP_LOGI(TAG, "Application delivery completed: record_id=%llu recordedAt=%s",
                          (unsigned long long)record.record_id, record.recorded_at);
@@ -337,17 +375,23 @@ esp_err_t greenhouse_telemetry_submit_batch(
     if (!s_started) return ESP_ERR_INVALID_STATE;
     char *payload = malloc(TELEMETRY_MAX_PACKET_SIZE + 1U);
     if (payload == NULL) return ESP_ERR_NO_MEM;
+    char message_id[37];
+    esp_err_t error = greenhouse_telemetry_generate_message_id(message_id);
+    if (error != ESP_OK) {
+        free(payload);
+        return error;
+    }
     size_t payload_length = 0;
-    esp_err_t error = greenhouse_telemetry_build_batch_packet(
-        recorded_at, readings, reading_count, payload,
+    error = greenhouse_telemetry_build_batch_packet(
+        message_id, recorded_at, readings, reading_count, payload,
         TELEMETRY_MAX_PACKET_SIZE + 1U, &payload_length);
     if (error == ESP_OK) {
         uint64_t record_id = 0;
         error = greenhouse_telemetry_queue_enqueue(
-            recorded_at, payload, payload_length, &record_id);
+            message_id, recorded_at, payload, payload_length, &record_id);
         if (error == ESP_OK) {
-            ESP_LOGI(TAG, "Telemetry batch accepted into durable queue: record_id=%llu readings=%u bytes=%u",
-                     (unsigned long long)record_id, (unsigned int)reading_count,
+            ESP_LOGI(TAG, "Telemetry batch accepted into durable queue: record_id=%llu messageId=%s readings=%u bytes=%u",
+                     (unsigned long long)record_id, message_id, (unsigned int)reading_count,
                      (unsigned int)payload_length);
         }
     }

@@ -9,6 +9,7 @@
 #include "greenhouse_mqtt.h"
 
 static const char *VALID_TIMESTAMP = "2026-12-11T00:00:00.000Z";
+static const char *VALID_MESSAGE_ID = "550e8400-e29b-41d4-a716-446655440000";
 
 static void test_timestamp_validation(void)
 {
@@ -46,48 +47,74 @@ static void test_batch_packet(void)
     char payload[512];
     size_t payload_length = 0;
     const char expected[] =
-        "{\"version\":1,\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"readings\":["
+        "{\"version\":2,\"messageId\":\"550e8400-e29b-41d4-a716-446655440000\",\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"readings\":["
         "{\"metric\":\"temp_ambient_1\",\"value\":24.5},"
         "{\"metric\":\"humidity_ambient_1\",\"value\":90},"
         "{\"metric\":\"co2_level\",\"value\":1200}]}";
     assert(greenhouse_telemetry_build_batch_packet(
-               VALID_TIMESTAMP, readings, 3, payload, sizeof(payload),
+               VALID_MESSAGE_ID, VALID_TIMESTAMP, readings, 3, payload, sizeof(payload),
                &payload_length) == ESP_OK);
     assert(payload_length == strlen(expected));
     assert(strcmp(payload, expected) == 0);
+
+    char generated_id[37];
+    char next_generated_id[37];
+    assert(greenhouse_telemetry_generate_message_id(generated_id) == ESP_OK);
+    assert(greenhouse_telemetry_generate_message_id(next_generated_id) == ESP_OK);
+    assert(generated_id[14] == '4');
+    assert(generated_id[19] == '8' || generated_id[19] == '9' ||
+           generated_id[19] == 'a' || generated_id[19] == 'b');
+    assert(strcmp(generated_id, next_generated_id) != 0);
+    assert(greenhouse_telemetry_build_batch_packet(
+        generated_id, VALID_TIMESTAMP, readings, 3, payload, sizeof(payload),
+        &payload_length) == ESP_OK);
+
+    assert(greenhouse_telemetry_build_batch_packet(
+        "550e8400-e29b-11d4-a716-446655440000", VALID_TIMESTAMP, readings, 3,
+        payload, sizeof(payload), &payload_length) == ESP_ERR_INVALID_ARG);
+    char second_identity_packet[512];
+    assert(greenhouse_telemetry_build_batch_packet(
+        "550e8400-e29b-41d4-a716-446655440001", VALID_TIMESTAMP, readings, 3,
+        second_identity_packet, sizeof(second_identity_packet), &payload_length) == ESP_OK);
+    assert(strcmp(payload, second_identity_packet) != 0);
+    const greenhouse_telemetry_reading_t escaped_metric[] = {{"metric \"quoted\"", 1.25}};
+    assert(greenhouse_telemetry_build_batch_packet(
+        VALID_MESSAGE_ID, VALID_TIMESTAMP, escaped_metric, 1, payload,
+        sizeof(payload), &payload_length) == ESP_OK);
+    assert(strstr(payload, "metric \\\"quoted\\\"") != NULL);
 
     const greenhouse_telemetry_reading_t duplicate[] = {
         {"temp_ambient_1", 24.5}, {"temp_ambient_1", 25.0},
     };
     assert(greenhouse_telemetry_build_batch_packet(
-               VALID_TIMESTAMP, duplicate, 2, payload, sizeof(payload),
+               VALID_MESSAGE_ID, VALID_TIMESTAMP, duplicate, 2, payload, sizeof(payload),
                &payload_length) == ESP_ERR_INVALID_ARG);
 
     const greenhouse_telemetry_reading_t unknown[] = {{"metric_unregistered", 1.0}};
     assert(greenhouse_telemetry_build_batch_packet(
-               VALID_TIMESTAMP, unknown, 1, payload, sizeof(payload),
+               VALID_MESSAGE_ID, VALID_TIMESTAMP, unknown, 1, payload, sizeof(payload),
                &payload_length) == ESP_OK);
 
     const greenhouse_telemetry_reading_t nan_value[] = {{"temp_ambient_1", NAN}};
     assert(greenhouse_telemetry_build_batch_packet(
-               VALID_TIMESTAMP, nan_value, 1, payload, sizeof(payload),
+               VALID_MESSAGE_ID, VALID_TIMESTAMP, nan_value, 1, payload, sizeof(payload),
                &payload_length) == ESP_ERR_INVALID_ARG);
 
     const greenhouse_telemetry_reading_t infinity_value[] = {{"co2_level", INFINITY}};
     assert(greenhouse_telemetry_build_batch_packet(
-               VALID_TIMESTAMP, infinity_value, 1, payload, sizeof(payload),
+               VALID_MESSAGE_ID, VALID_TIMESTAMP, infinity_value, 1, payload, sizeof(payload),
                &payload_length) == ESP_ERR_INVALID_ARG);
 
-    const greenhouse_telemetry_reading_t invalid_metric[] = {{"Temp-Ambient", 24.5}};
+    const greenhouse_telemetry_reading_t invalid_metric[] = {{"   ", 24.5}};
     assert(greenhouse_telemetry_build_batch_packet(
-               VALID_TIMESTAMP, invalid_metric, 1, payload, sizeof(payload),
+               VALID_MESSAGE_ID, VALID_TIMESTAMP, invalid_metric, 1, payload, sizeof(payload),
                &payload_length) == ESP_ERR_INVALID_ARG);
 
     const greenhouse_telemetry_reading_t invalid_metric_length[] = {
-        {"this_metric_identifier_is_far_too_long_to_be_valid_and_exceeds_sixty_four_chars", 1.0},
+        {"this_metric_identifier_is_far_too_long_to_be_valid_and_exceeds_the_one_hundred_character_limit_for_metric_names_because_it_is_deliberately_longer_than_the_backend_contract_allows", 1.0},
     };
     assert(greenhouse_telemetry_build_batch_packet(
-               VALID_TIMESTAMP, invalid_metric_length, 1, payload, sizeof(payload),
+               VALID_MESSAGE_ID, VALID_TIMESTAMP, invalid_metric_length, 1, payload, sizeof(payload),
                &payload_length) == ESP_ERR_INVALID_ARG);
 
     greenhouse_telemetry_reading_t maximum_readings[32];
@@ -100,7 +127,7 @@ static void test_batch_packet(void)
     }
     char maximum_payload[4096];
     assert(greenhouse_telemetry_build_batch_packet(
-               VALID_TIMESTAMP, maximum_readings, 32, maximum_payload,
+               VALID_MESSAGE_ID, VALID_TIMESTAMP, maximum_readings, 32, maximum_payload,
                sizeof(maximum_payload),
                &payload_length) == ESP_OK);
 
@@ -109,31 +136,32 @@ static void test_batch_packet(void)
         too_many[index] = readings[index % 3];
     }
     assert(greenhouse_telemetry_build_batch_packet(
-               VALID_TIMESTAMP, too_many, 33, payload, sizeof(payload),
+               VALID_MESSAGE_ID, VALID_TIMESTAMP, too_many, 33, payload, sizeof(payload),
                &payload_length) == ESP_ERR_INVALID_ARG);
 
     assert(greenhouse_telemetry_build_batch_packet(
-               "bad timestamp", readings, 3, payload, sizeof(payload),
+               VALID_MESSAGE_ID, "bad timestamp", readings, 3, payload, sizeof(payload),
                &payload_length) == ESP_ERR_INVALID_ARG);
     assert(greenhouse_telemetry_build_batch_packet(
-               VALID_TIMESTAMP, readings, 3, payload, 8,
+               VALID_MESSAGE_ID, VALID_TIMESTAMP, readings, 3, payload, 8,
                &payload_length) == ESP_ERR_INVALID_SIZE);
     assert(greenhouse_telemetry_build_batch_packet(
-               VALID_TIMESTAMP, readings, 0, payload, sizeof(payload),
+               VALID_MESSAGE_ID, VALID_TIMESTAMP, readings, 0, payload, sizeof(payload),
                &payload_length) == ESP_ERR_INVALID_ARG);
 }
 
 static void test_terminal_ack_parser(void)
 {
     const char done_json[] =
-        "{\"version\":1,\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DONE\"}";
+        "{\"version\":2,\"messageId\":\"550e8400-e29b-41d4-a716-446655440000\",\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DONE\"}";
     const char drop_json[] =
-        "{\"version\":1,\"recordedAt\":\"2026-12-11T00:00:00.000Z\","
+        "{\"version\":2,\"messageId\":\"550e8400-e29b-41d4-a716-446655440000\",\"recordedAt\":\"2026-12-11T00:00:00.000Z\","
         "\"outcome\":\"DROP\",\"reason\":\"VALIDATION_FAILED\","
         "\"rejected\":[{\"metric\":\"co2_level\",\"value\":1200,\"reason\":\"OUT_OF_RANGE\"}]}";
     greenhouse_telemetry_ack_message_t ack;
     assert(greenhouse_telemetry_parse_ack(done_json, strlen(done_json), &ack) == ESP_OK);
     assert(ack.outcome == GREENHOUSE_TELEMETRY_ACK_DONE);
+    assert(strcmp(ack.message_id, VALID_MESSAGE_ID) == 0);
     assert(strcmp(ack.recorded_at, VALID_TIMESTAMP) == 0);
     assert(!ack.has_reason && !ack.has_rejected);
     assert(greenhouse_telemetry_parse_ack(drop_json, strlen(drop_json), &ack) == ESP_OK);
@@ -144,18 +172,17 @@ static void test_terminal_ack_parser(void)
     const char *invalid_payloads[] = {
         "not-json",
         "{\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DONE\"}",
-        "{\"version\":1,\"outcome\":\"DONE\"}",
-        "{\"version\":1,\"recordedAt\":\"2026-12-11T00:00:00.000Z\"}",
-        "{\"version\":2,\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DONE\"}",
-        "{\"version\":1,\"recordedAt\":\"2026-12-11T00:00:00+00:00\",\"outcome\":\"DONE\"}",
-        "{\"version\":1,\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"UNKNOWN\"}",
-        "{\"version\":1.5,\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DONE\"}",
-        "{\"version\":1,\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DONE\",\"reason\":7}",
-        "{\"version\":1,\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DONE\",\"rejected\":{}}",
-        "{\"version\":1,\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DROP\",\"rejected\":[\"bad\"]}",
-        "{\"version\":1,\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DROP\",\"rejected\":[{\"metric\":\"co2_level\",\"reason\":\"RANGE\"}]}",
-        "{\"version\":1,\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DROP\",\"rejected\":[{\"metric\":\"co2_level\",\"value\":1200,\"reason\":7}]}",
-        "{\"version\":1,\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DONE\"} trailing",
+        "{\"version\":1,\"messageId\":\"550e8400-e29b-41d4-a716-446655440000\",\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DONE\"}",
+        "{\"version\":2,\"messageId\":\"bad\",\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DONE\"}",
+        "{\"version\":2,\"messageId\":\"550e8400-e29b-41d4-a716-446655440000\",\"recordedAt\":\"2026-12-11T00:00:00+00:00\",\"outcome\":\"DONE\"}",
+        "{\"version\":2,\"messageId\":\"550e8400-e29b-41d4-a716-446655440000\",\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"UNKNOWN\"}",
+        "{\"version\":2,\"messageId\":\"550e8400-e29b-41d4-a716-446655440000\",\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DONE\",\"reason\":7}",
+        "{\"version\":2,\"messageId\":\"550e8400-e29b-41d4-a716-446655440000\",\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DONE\",\"rejected\":{}}",
+        "{\"version\":2,\"messageId\":\"550e8400-e29b-41d4-a716-446655440000\",\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DROP\",\"rejected\":[\"bad\"]}",
+        "{\"version\":2,\"messageId\":\"550e8400-e29b-41d4-a716-446655440000\",\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DROP\",\"rejected\":[{\"metric\":\"co2_level\",\"reason\":\"RANGE\"}]}",
+        "{\"version\":2,\"messageId\":\"550e8400-e29b-41d4-a716-446655440000\",\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DROP\",\"rejected\":[{\"metric\":\"co2_level\",\"value\":1200,\"reason\":7}]}",
+        "{\"version\":2,\"messageId\":\"550e8400-e29b-41d4-a716-446655440000\",\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DROP\",\"rejected\":[{\"metric\":\"co2_level\",\"value\":1200,\"reason\":\"OUT_OF_BOUNDS\"}]}",
+        "{\"version\":2,\"messageId\":\"550e8400-e29b-41d4-a716-446655440000\",\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DONE\"} trailing",
         "DONE",
     };
     for (size_t index = 0; index < sizeof(invalid_payloads) / sizeof(invalid_payloads[0]); ++index) {
@@ -165,7 +192,7 @@ static void test_terminal_ack_parser(void)
     }
     assert(greenhouse_telemetry_parse_ack(NULL, 0, &ack) == ESP_ERR_INVALID_ARG);
     assert(greenhouse_telemetry_parse_ack(done_json, strlen(done_json), NULL) == ESP_ERR_INVALID_ARG);
-    char oversized_payload[1025] = {0};
+    char oversized_payload[8193] = {0};
     assert(greenhouse_telemetry_parse_ack(oversized_payload, sizeof(oversized_payload),
                                           &ack) == ESP_ERR_INVALID_ARG);
 }
@@ -173,17 +200,17 @@ static void test_terminal_ack_parser(void)
 static void test_ack_transaction_state(void)
 {
     const char done_json[] =
-        "{\"version\":1,\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DONE\"}";
+        "{\"version\":2,\"messageId\":\"550e8400-e29b-41d4-a716-446655440000\",\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DONE\"}";
     const char unrelated_json[] =
-        "{\"version\":1,\"recordedAt\":\"2026-12-11T00:00:01.000Z\",\"outcome\":\"DONE\"}";
+        "{\"version\":2,\"messageId\":\"550e8400-e29b-41d4-a716-446655440001\",\"recordedAt\":\"2026-12-11T00:00:00.000Z\",\"outcome\":\"DONE\"}";
     greenhouse_telemetry_ack_message_t done;
     greenhouse_telemetry_ack_message_t unrelated;
     greenhouse_telemetry_transaction_t transaction = {0};
     assert(greenhouse_telemetry_parse_ack(done_json, strlen(done_json), &done) == ESP_OK);
     assert(greenhouse_telemetry_parse_ack(unrelated_json, strlen(unrelated_json), &unrelated) == ESP_OK);
 
-    assert(greenhouse_telemetry_transaction_begin(&transaction, VALID_TIMESTAMP) == ESP_OK);
-    assert(greenhouse_telemetry_transaction_begin(&transaction, VALID_TIMESTAMP) == ESP_ERR_INVALID_STATE);
+    assert(greenhouse_telemetry_transaction_begin(&transaction, VALID_MESSAGE_ID, VALID_TIMESTAMP) == ESP_OK);
+    assert(greenhouse_telemetry_transaction_begin(&transaction, VALID_MESSAGE_ID, VALID_TIMESTAMP) == ESP_ERR_INVALID_STATE);
     assert(!greenhouse_telemetry_transaction_accept_ack(&transaction, &unrelated));
     assert(transaction.state == GREENHOUSE_TELEMETRY_WAITING_FOR_ACK);
     assert(greenhouse_telemetry_transaction_accept_ack(&transaction, &done));
@@ -194,22 +221,22 @@ static void test_ack_transaction_state(void)
 
     greenhouse_telemetry_ack_message_t invalid_outcome = done;
     invalid_outcome.outcome = (greenhouse_telemetry_ack_t)99;
-    assert(greenhouse_telemetry_transaction_begin(&transaction, VALID_TIMESTAMP) == ESP_OK);
+    assert(greenhouse_telemetry_transaction_begin(&transaction, VALID_MESSAGE_ID, VALID_TIMESTAMP) == ESP_OK);
     assert(!greenhouse_telemetry_transaction_accept_ack(&transaction, &invalid_outcome));
     assert(transaction.state == GREENHOUSE_TELEMETRY_WAITING_FOR_ACK);
-    greenhouse_telemetry_ack_message_t invalid_timestamp = done;
-    memcpy(invalid_timestamp.recorded_at, "invalid", sizeof("invalid"));
-    assert(!greenhouse_telemetry_transaction_accept_ack(&transaction, &invalid_timestamp));
+    greenhouse_telemetry_ack_message_t unrelated_id = done;
+    memcpy(unrelated_id.message_id, "550e8400-e29b-41d4-a716-446655440001", 37);
+    assert(!greenhouse_telemetry_transaction_accept_ack(&transaction, &unrelated_id));
 
     assert(greenhouse_telemetry_transaction_end(&transaction, GREENHOUSE_TELEMETRY_ACK_TIMED_OUT));
     assert(transaction.state == GREENHOUSE_TELEMETRY_ACK_TIMED_OUT);
     assert(!greenhouse_telemetry_transaction_accept_ack(&transaction, &done));
 
-    assert(greenhouse_telemetry_transaction_begin(&transaction, VALID_TIMESTAMP) == ESP_OK);
+    assert(greenhouse_telemetry_transaction_begin(&transaction, VALID_MESSAGE_ID, VALID_TIMESTAMP) == ESP_OK);
     assert(greenhouse_telemetry_transaction_end(&transaction, GREENHOUSE_TELEMETRY_ACK_DISCONNECTED));
     assert(transaction.state == GREENHOUSE_TELEMETRY_ACK_DISCONNECTED);
     assert(!greenhouse_telemetry_transaction_end(&transaction, GREENHOUSE_TELEMETRY_ACK_TIMED_OUT));
-    assert(greenhouse_telemetry_transaction_begin(&transaction, "invalid") == ESP_ERR_INVALID_ARG);
+    assert(greenhouse_telemetry_transaction_begin(&transaction, VALID_MESSAGE_ID, "invalid") == ESP_ERR_INVALID_ARG);
 }
 
 static void test_reconnect_backoff(void)

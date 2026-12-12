@@ -9,7 +9,8 @@
 
 #define GREENHOUSE_TELEMETRY_QUEUE_MAX_RECORDS 64
 #define GREENHOUSE_TELEMETRY_QUEUE_MAX_PACKET_SIZE 16384
-#define GREENHOUSE_TELEMETRY_QUEUE_REASON_SIZE 64
+#define GREENHOUSE_TELEMETRY_QUEUE_REASON_SIZE 101
+#define GREENHOUSE_TELEMETRY_QUEUE_DIAGNOSTIC_SIZE 8193
 
 typedef struct {
     void *context;
@@ -22,11 +23,14 @@ typedef struct {
 
 typedef struct {
     uint64_t record_id;
+    char message_id[37];
     char recorded_at[25];
     uint32_t payload_length;
     greenhouse_telemetry_record_state_t state;
     uint8_t retry_count;
     char rejection_reason[GREENHOUSE_TELEMETRY_QUEUE_REASON_SIZE];
+    uint32_t rejection_diagnostic_offset;
+    uint16_t rejection_diagnostic_length;
 } greenhouse_telemetry_queue_record_t;
 
 typedef struct {
@@ -59,6 +63,7 @@ esp_err_t greenhouse_telemetry_journal_init(
     const greenhouse_telemetry_journal_io_t *io);
 esp_err_t greenhouse_telemetry_journal_enqueue(
     greenhouse_telemetry_journal_t *journal,
+    const char *message_id,
     const char *recorded_at,
     const char *payload,
     size_t payload_length,
@@ -74,6 +79,18 @@ esp_err_t greenhouse_telemetry_journal_transition(
     uint64_t record_id,
     greenhouse_telemetry_record_event_t event,
     const char *reason);
+esp_err_t greenhouse_telemetry_journal_transition_with_diagnostic(
+    greenhouse_telemetry_journal_t *journal,
+    uint64_t record_id,
+    greenhouse_telemetry_record_event_t event,
+    const char *reason,
+    const char *diagnostic);
+esp_err_t greenhouse_telemetry_journal_read_diagnostic(
+    greenhouse_telemetry_journal_t *journal,
+    uint64_t record_id,
+    char *diagnostic,
+    size_t diagnostic_capacity,
+    size_t *diagnostic_length);
 esp_err_t greenhouse_telemetry_journal_next_pending(
     const greenhouse_telemetry_journal_t *journal,
     greenhouse_telemetry_queue_record_t *record);

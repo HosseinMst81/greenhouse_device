@@ -1,4 +1,5 @@
 #include "greenhouse_telemetry_journal.h"
+#include "greenhouse_telemetry.h"
 #include "greenhouse_time.h"
 
 #include <stddef.h>
@@ -8,7 +9,7 @@
 #define JOURNAL_BANK_MAGIC UINT32_C(0x47545142)
 #define JOURNAL_EVENT_MAGIC UINT32_C(0x47545145)
 #define JOURNAL_COMMIT_MAGIC UINT32_C(0x47545143)
-#define JOURNAL_FORMAT_VERSION 1U
+#define JOURNAL_FORMAT_VERSION 2U
 #define JOURNAL_ALIGNMENT 16U
 #define JOURNAL_EVENT_RECORD 1U
 #define JOURNAL_EVENT_STATE 2U
@@ -49,8 +50,10 @@ typedef struct __attribute__((packed)) {
     uint8_t state;
     uint8_t retry_count;
     uint8_t reserved[6];
+    char message_id[37];
     char recorded_at[25];
     char rejection_reason[GREENHOUSE_TELEMETRY_QUEUE_REASON_SIZE];
+    uint16_t rejection_diagnostic_length;
 } journal_record_meta_t;
 
 typedef struct __attribute__((packed)) {
@@ -59,7 +62,11 @@ typedef struct __attribute__((packed)) {
     uint8_t retry_count;
     uint8_t reserved[6];
     char rejection_reason[GREENHOUSE_TELEMETRY_QUEUE_REASON_SIZE];
+    uint16_t rejection_diagnostic_length;
 } journal_state_event_t;
+
+#define JOURNAL_MAX_EVENT_PAYLOAD (GREENHOUSE_TELEMETRY_QUEUE_MAX_PACKET_SIZE + \
+    GREENHOUSE_TELEMETRY_QUEUE_DIAGNOSTIC_SIZE + sizeof(journal_record_meta_t))
 
 _Static_assert(sizeof(journal_bank_header_t) == 64, "bank header must be 64 bytes");
 _Static_assert(sizeof(journal_event_header_t) == 32, "event header must be 32 bytes");
@@ -94,6 +101,29 @@ static uint32_t bank_header_crc(const journal_bank_header_t *header)
 static size_t event_size(size_t payload_length)
 {
     return sizeof(journal_event_header_t) + align_up(payload_length) + sizeof(journal_commit_t);
+}
+
+static bool has_terminal_capacity(
+    const greenhouse_telemetry_journal_t *journal,
+    size_t new_payload_length)
+{
+    size_t required = sizeof(journal_bank_header_t) + sizeof(journal_commit_t);
+    for (size_t index = 0; index < journal->record_count; ++index) {
+        const greenhouse_telemetry_queue_record_t *record = &journal->records[index];
+        if (record->state == GREENHOUSE_TELEMETRY_RECORD_COMPLETED) continue;
+        const size_t snapshot_payload = sizeof(journal_record_meta_t) +
+            record->rejection_diagnostic_length + record->payload_length;
+        required += event_size(snapshot_payload);
+        if (record->state != GREENHOUSE_TELEMETRY_RECORD_DEAD_LETTER &&
+            record->state != GREENHOUSE_TELEMETRY_RECORD_REJECTED) {
+            required += event_size(sizeof(journal_state_event_t) +
+                                   GREENHOUSE_TELEMETRY_QUEUE_DIAGNOSTIC_SIZE - 1U);
+        }
+    }
+    required += event_size(sizeof(journal_record_meta_t) + new_payload_length);
+    required += event_size(sizeof(journal_state_event_t) +
+                           GREENHOUSE_TELEMETRY_QUEUE_DIAGNOSTIC_SIZE - 1U);
+    return required <= journal->bank_size;
 }
 
 static esp_err_t write_event(
@@ -222,11 +252,15 @@ static greenhouse_telemetry_queue_record_t *find_record(
 
 static esp_err_t apply_record_event(
     greenhouse_telemetry_journal_t *journal,
-    const journal_record_meta_t *meta)
+    const journal_record_meta_t *meta,
+    size_t payload_offset)
 {
     if (meta->record_id == 0 || meta->payload_length > GREENHOUSE_TELEMETRY_QUEUE_MAX_PACKET_SIZE ||
         meta->state > GREENHOUSE_TELEMETRY_RECORD_DEAD_LETTER ||
-        memchr(meta->recorded_at, '\0', sizeof(meta->recorded_at)) == NULL) {
+        memchr(meta->recorded_at, '\0', sizeof(meta->recorded_at)) == NULL ||
+        memchr(meta->message_id, '\0', sizeof(meta->message_id)) == NULL ||
+        !greenhouse_telemetry_message_id_is_valid(meta->message_id) ||
+        memchr(meta->rejection_reason, '\0', sizeof(meta->rejection_reason)) == NULL) {
         return ESP_ERR_INVALID_RESPONSE;
     }
     greenhouse_telemetry_queue_record_t *record = find_record(journal, meta->record_id);
@@ -239,8 +273,12 @@ static esp_err_t apply_record_event(
     record->payload_length = meta->payload_length;
     record->state = (greenhouse_telemetry_record_state_t)meta->state;
     record->retry_count = meta->retry_count;
+    memcpy(record->message_id, meta->message_id, sizeof(record->message_id));
     memcpy(record->recorded_at, meta->recorded_at, sizeof(record->recorded_at));
     memcpy(record->rejection_reason, meta->rejection_reason, sizeof(record->rejection_reason));
+    record->rejection_diagnostic_length = meta->rejection_diagnostic_length;
+    record->rejection_diagnostic_offset = meta->rejection_diagnostic_length > 0
+        ? (uint32_t)(payload_offset + sizeof(*meta)) : 0;
     if (journal->last_recorded_at[0] == '\0' ||
         strcmp(record->recorded_at, journal->last_recorded_at) > 0) {
         memcpy(journal->last_recorded_at, record->recorded_at,
@@ -252,15 +290,43 @@ static esp_err_t apply_record_event(
 
 static esp_err_t apply_state_event(
     greenhouse_telemetry_journal_t *journal,
-    const journal_state_event_t *state)
+    const journal_state_event_t *state,
+    size_t payload_offset)
 {
     greenhouse_telemetry_queue_record_t *record = find_record(journal, state->record_id);
     if (record == NULL || state->state > GREENHOUSE_TELEMETRY_RECORD_DEAD_LETTER) {
         return ESP_ERR_INVALID_RESPONSE;
     }
-    record->state = (greenhouse_telemetry_record_state_t)state->state;
+    const greenhouse_telemetry_record_state_t next =
+        (greenhouse_telemetry_record_state_t)state->state;
+    const bool valid_transition =
+        (record->state == GREENHOUSE_TELEMETRY_RECORD_PERSISTED &&
+         next == GREENHOUSE_TELEMETRY_RECORD_PUBLISHING) ||
+        (record->state == GREENHOUSE_TELEMETRY_RECORD_RETRY_PENDING &&
+         next == GREENHOUSE_TELEMETRY_RECORD_PUBLISHING) ||
+        (record->state == GREENHOUSE_TELEMETRY_RECORD_PUBLISHING &&
+         (next == GREENHOUSE_TELEMETRY_RECORD_WAITING_FOR_PUBACK ||
+          next == GREENHOUSE_TELEMETRY_RECORD_RETRY_PENDING)) ||
+        (record->state == GREENHOUSE_TELEMETRY_RECORD_WAITING_FOR_PUBACK &&
+         (next == GREENHOUSE_TELEMETRY_RECORD_WAITING_FOR_BACKEND_ACK ||
+          next == GREENHOUSE_TELEMETRY_RECORD_RETRY_PENDING)) ||
+        (record->state == GREENHOUSE_TELEMETRY_RECORD_WAITING_FOR_BACKEND_ACK &&
+         (next == GREENHOUSE_TELEMETRY_RECORD_COMPLETED ||
+          next == GREENHOUSE_TELEMETRY_RECORD_REJECTED ||
+          next == GREENHOUSE_TELEMETRY_RECORD_RETRY_PENDING)) ||
+        (record->state == GREENHOUSE_TELEMETRY_RECORD_REJECTED &&
+         next == GREENHOUSE_TELEMETRY_RECORD_DEAD_LETTER);
+    if (!valid_transition || memchr(state->rejection_reason, '\0',
+                                    sizeof(state->rejection_reason)) == NULL) {
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    record->state = next;
     record->retry_count = state->retry_count;
     memcpy(record->rejection_reason, state->rejection_reason, sizeof(record->rejection_reason));
+    if (state->rejection_diagnostic_length > 0) {
+        record->rejection_diagnostic_length = state->rejection_diagnostic_length;
+        record->rejection_diagnostic_offset = (uint32_t)(payload_offset + sizeof(*state));
+    }
     return ESP_OK;
 }
 
@@ -288,7 +354,7 @@ static esp_err_t scan_bank(
             *append_offset = journal->bank_size;
             return ESP_OK;
         }
-        if (header.payload_length > GREENHOUSE_TELEMETRY_QUEUE_MAX_PACKET_SIZE + sizeof(journal_record_meta_t) ||
+        if (header.payload_length > JOURNAL_MAX_EVENT_PAYLOAD ||
             header.total_length != event_size(header.payload_length) ||
             header.total_length > journal->bank_size - offset ||
             header.total_length < sizeof(journal_event_header_t) + sizeof(journal_commit_t)) {
@@ -312,7 +378,7 @@ static esp_err_t scan_bank(
             return ESP_ERR_INVALID_RESPONSE;
         }
 
-        uint8_t *payload = malloc(GREENHOUSE_TELEMETRY_QUEUE_MAX_PACKET_SIZE + sizeof(journal_record_meta_t));
+        uint8_t *payload = malloc(JOURNAL_MAX_EVENT_PAYLOAD);
         if (payload == NULL) return ESP_ERR_NO_MEM;
         if (header.payload_length > 0) {
             error = journal->io.read(journal->io.context, absolute + sizeof(header), payload,
@@ -326,16 +392,23 @@ static esp_err_t scan_bank(
         if (header.type == JOURNAL_EVENT_RECORD && header.payload_length >= sizeof(journal_record_meta_t)) {
             journal_record_meta_t meta;
             memcpy(&meta, payload, sizeof(meta));
-            if (meta.payload_length + sizeof(meta) != header.payload_length ||
-                meta.payload_crc != crc32_bytes(payload + sizeof(meta), meta.payload_length)) {
+            if (meta.rejection_diagnostic_length >= GREENHOUSE_TELEMETRY_QUEUE_DIAGNOSTIC_SIZE ||
+                meta.payload_length + sizeof(meta) + meta.rejection_diagnostic_length != header.payload_length ||
+                meta.payload_crc != crc32_bytes(payload + sizeof(meta) + meta.rejection_diagnostic_length, meta.payload_length)) {
                 free(payload);
                 return ESP_ERR_INVALID_RESPONSE;
             }
-            error = apply_record_event(journal, &meta);
-        } else if (header.type == JOURNAL_EVENT_STATE && header.payload_length == sizeof(journal_state_event_t)) {
+            error = apply_record_event(journal, &meta, absolute + sizeof(header));
+        } else if (header.type == JOURNAL_EVENT_STATE && header.payload_length >= sizeof(journal_state_event_t)) {
             journal_state_event_t state;
             memcpy(&state, payload, sizeof(state));
-            error = apply_state_event(journal, &state);
+            if (state.rejection_diagnostic_length >= GREENHOUSE_TELEMETRY_QUEUE_DIAGNOSTIC_SIZE ||
+                sizeof(state) + state.rejection_diagnostic_length != header.payload_length ||
+                memchr(state.rejection_reason, '\0', sizeof(state.rejection_reason)) == NULL) {
+                free(payload);
+                return ESP_ERR_INVALID_RESPONSE;
+            }
+            error = apply_state_event(journal, &state, absolute + sizeof(header));
         } else {
             error = ESP_ERR_INVALID_RESPONSE;
         }
@@ -356,7 +429,8 @@ static esp_err_t append_state(
     greenhouse_telemetry_journal_t *journal,
     greenhouse_telemetry_queue_record_t *record,
     greenhouse_telemetry_record_state_t state,
-    const char *reason)
+    const char *reason,
+    const char *diagnostic)
 {
     const uint64_t record_id = record->record_id;
     journal_state_event_t payload = {
@@ -365,29 +439,44 @@ static esp_err_t append_state(
         .retry_count = record->retry_count,
         .reserved = {0},
         .rejection_reason = {0},
+        .rejection_diagnostic_length = 0,
     };
     if (state == GREENHOUSE_TELEMETRY_RECORD_RETRY_PENDING && payload.retry_count < UINT8_MAX) {
         payload.retry_count++;
     }
     if (reason != NULL) {
-        const size_t length = strnlen(reason, sizeof(payload.rejection_reason) - 1);
-        memcpy(payload.rejection_reason, reason, length);
+        const size_t reason_length = strnlen(reason, sizeof(payload.rejection_reason) - 1);
+        memcpy(payload.rejection_reason, reason, reason_length);
     } else {
         memcpy(payload.rejection_reason, record->rejection_reason, sizeof(payload.rejection_reason));
     }
+    const size_t diagnostic_length = diagnostic == NULL ? 0 : strnlen(
+        diagnostic, GREENHOUSE_TELEMETRY_QUEUE_DIAGNOSTIC_SIZE);
+    if (diagnostic_length >= GREENHOUSE_TELEMETRY_QUEUE_DIAGNOSTIC_SIZE) return ESP_ERR_INVALID_SIZE;
+    payload.rejection_diagnostic_length = (uint16_t)diagnostic_length;
+    uint8_t *event_payload = malloc(sizeof(payload) + diagnostic_length);
+    if (event_payload == NULL) return ESP_ERR_NO_MEM;
+    memcpy(event_payload, &payload, sizeof(payload));
+    if (diagnostic_length > 0) memcpy(event_payload + sizeof(payload), diagnostic, diagnostic_length);
     size_t next_offset = 0;
     esp_err_t error = write_event(journal, journal->active_bank, journal->append_offset,
-                                  JOURNAL_EVENT_STATE, &payload, sizeof(payload),
+                                  JOURNAL_EVENT_STATE, event_payload, sizeof(payload) + diagnostic_length,
                                   journal->next_event_id, &next_offset);
     if (error == ESP_ERR_INVALID_SIZE) {
+        free(event_payload);
         error = compact_journal(journal);
         if (error != ESP_OK) return error;
         record = find_record(journal, record_id);
         if (record == NULL) return ESP_ERR_NOT_FOUND;
+        event_payload = malloc(sizeof(payload) + diagnostic_length);
+        if (event_payload == NULL) return ESP_ERR_NO_MEM;
+        memcpy(event_payload, &payload, sizeof(payload));
+        if (diagnostic_length > 0) memcpy(event_payload + sizeof(payload), diagnostic, diagnostic_length);
         error = write_event(journal, journal->active_bank, journal->append_offset,
-                            JOURNAL_EVENT_STATE, &payload, sizeof(payload),
+                            JOURNAL_EVENT_STATE, event_payload, sizeof(payload) + diagnostic_length,
                             journal->next_event_id, &next_offset);
     }
+    free(event_payload);
     if (error != ESP_OK) {
         journal->append_offset = journal->bank_size;
         return error;
@@ -399,6 +488,12 @@ static esp_err_t append_state(
     record->state = state;
     record->retry_count = payload.retry_count;
     memcpy(record->rejection_reason, payload.rejection_reason, sizeof(record->rejection_reason));
+    if (diagnostic_length > 0) {
+        record->rejection_diagnostic_length = (uint16_t)diagnostic_length;
+        record->rejection_diagnostic_offset = (uint32_t)(journal->active_bank * journal->bank_size +
+            journal->append_offset - event_size(sizeof(payload) + diagnostic_length) +
+            sizeof(journal_event_header_t) + sizeof(payload));
+    }
     return ESP_OK;
 }
 
@@ -407,7 +502,8 @@ static esp_err_t write_record_snapshot(
     size_t bank,
     size_t *offset,
     const greenhouse_telemetry_queue_record_t *record,
-    const char *payload)
+    const char *payload,
+    uint32_t *new_diagnostic_offset)
 {
     journal_record_meta_t meta = {
         .record_id = record->record_id,
@@ -416,21 +512,37 @@ static esp_err_t write_record_snapshot(
         .state = (uint8_t)record->state,
         .retry_count = record->retry_count,
         .reserved = {0},
+        .message_id = {0},
         .recorded_at = {0},
         .rejection_reason = {0},
+        .rejection_diagnostic_length = record->rejection_diagnostic_length,
     };
+    memcpy(meta.message_id, record->message_id, sizeof(meta.message_id));
     memcpy(meta.recorded_at, record->recorded_at, sizeof(meta.recorded_at));
     memcpy(meta.rejection_reason, record->rejection_reason, sizeof(meta.rejection_reason));
-    uint8_t *event_payload = malloc(sizeof(meta) + record->payload_length);
+    const size_t diagnostic_length = record->rejection_diagnostic_length;
+    uint8_t *event_payload = malloc(sizeof(meta) + diagnostic_length + record->payload_length);
     if (event_payload == NULL) return ESP_ERR_NO_MEM;
     memcpy(event_payload, &meta, sizeof(meta));
-    memcpy(event_payload + sizeof(meta), payload, record->payload_length);
+    if (diagnostic_length > 0) {
+        esp_err_t read_error = journal->io.read(journal->io.context,
+            record->rejection_diagnostic_offset, event_payload + sizeof(meta), diagnostic_length);
+        if (read_error != ESP_OK) { free(event_payload); return read_error; }
+    }
+    memcpy(event_payload + sizeof(meta) + diagnostic_length, payload, record->payload_length);
+    const size_t event_start = *offset;
     size_t next_offset = 0;
     esp_err_t error = write_event(journal, bank, *offset, JOURNAL_EVENT_RECORD,
-                                  event_payload, sizeof(meta) + record->payload_length,
+                                  event_payload, sizeof(meta) + diagnostic_length + record->payload_length,
                                   journal->next_event_id++, &next_offset);
     free(event_payload);
-    if (error == ESP_OK) *offset = next_offset;
+    if (error == ESP_OK) {
+        *offset = next_offset;
+        if (diagnostic_length > 0) {
+            *new_diagnostic_offset = (uint32_t)(bank * journal->bank_size +
+                event_start + sizeof(journal_event_header_t) + sizeof(meta));
+        }
+    }
     return error;
 }
 
@@ -461,6 +573,7 @@ static esp_err_t compact_journal(greenhouse_telemetry_journal_t *journal)
     if (error != ESP_OK) return error;
 
     size_t offset = sizeof(header) + sizeof(journal_commit_t);
+    uint32_t new_diagnostic_offsets[GREENHOUSE_TELEMETRY_QUEUE_MAX_RECORDS] = {0};
     char *payload = malloc(GREENHOUSE_TELEMETRY_QUEUE_MAX_PACKET_SIZE + 1);
     if (payload == NULL) return ESP_ERR_NO_MEM;
     for (size_t index = 0; index < journal->record_count; ++index) {
@@ -476,7 +589,8 @@ static esp_err_t compact_journal(greenhouse_telemetry_journal_t *journal)
         error = greenhouse_telemetry_journal_read_payload(journal, record->record_id,
             payload, GREENHOUSE_TELEMETRY_QUEUE_MAX_PACKET_SIZE + 1U, NULL);
         if (error != ESP_OK) { free(payload); return error; }
-        error = write_record_snapshot(journal, new_bank, &offset, record, payload);
+        error = write_record_snapshot(journal, new_bank, &offset, record, payload,
+                                      &new_diagnostic_offsets[index]);
         if (error != ESP_OK) { free(payload); return error; }
     }
     free(payload);
@@ -497,6 +611,9 @@ static esp_err_t compact_journal(greenhouse_telemetry_journal_t *journal)
     size_t retained = 0;
     for (size_t index = 0; index < journal->record_count; ++index) {
         if (journal->records[index].state == GREENHOUSE_TELEMETRY_RECORD_COMPLETED) continue;
+        if (journal->records[index].rejection_diagnostic_length > 0) {
+            journal->records[index].rejection_diagnostic_offset = new_diagnostic_offsets[index];
+        }
         if (retained != index) journal->records[retained] = journal->records[index];
         retained++;
     }
@@ -566,39 +683,51 @@ esp_err_t greenhouse_telemetry_journal_init(
     }
     journal->initialized = true;
 
-    for (size_t index = 0; index < journal->record_count; ++index) {
-        greenhouse_telemetry_queue_record_t *record = &journal->records[index];
-        if (record->state == GREENHOUSE_TELEMETRY_RECORD_PUBLISHING ||
-            record->state == GREENHOUSE_TELEMETRY_RECORD_WAITING_FOR_PUBACK ||
-            record->state == GREENHOUSE_TELEMETRY_RECORD_WAITING_FOR_BACKEND_ACK) {
-            esp_err_t error = append_state(journal, record,
-                                           GREENHOUSE_TELEMETRY_RECORD_RETRY_PENDING, NULL);
-            if (error != ESP_OK) return error;
-        } else if (record->state == GREENHOUSE_TELEMETRY_RECORD_REJECTED) {
-            esp_err_t error = append_state(journal, record,
-                                           GREENHOUSE_TELEMETRY_RECORD_DEAD_LETTER, NULL);
-            if (error != ESP_OK) return error;
+    for (;;) {
+        bool recovered_record = false;
+        for (size_t index = 0; index < journal->record_count; ++index) {
+            greenhouse_telemetry_queue_record_t *record = &journal->records[index];
+            if (record->state == GREENHOUSE_TELEMETRY_RECORD_PUBLISHING ||
+                record->state == GREENHOUSE_TELEMETRY_RECORD_WAITING_FOR_PUBACK ||
+                record->state == GREENHOUSE_TELEMETRY_RECORD_WAITING_FOR_BACKEND_ACK) {
+                esp_err_t error = append_state(journal, record,
+                    GREENHOUSE_TELEMETRY_RECORD_RETRY_PENDING, NULL, NULL);
+                if (error != ESP_OK) return error;
+                recovered_record = true;
+                break;
+            }
+            if (record->state == GREENHOUSE_TELEMETRY_RECORD_REJECTED) {
+                esp_err_t error = append_state(journal, record,
+                    GREENHOUSE_TELEMETRY_RECORD_DEAD_LETTER, NULL, NULL);
+                if (error != ESP_OK) return error;
+                recovered_record = true;
+                break;
+            }
         }
+        if (!recovered_record) break;
     }
     return ESP_OK;
 }
 
 esp_err_t greenhouse_telemetry_journal_enqueue(
     greenhouse_telemetry_journal_t *journal,
+    const char *message_id,
     const char *recorded_at,
     const char *payload,
     size_t payload_length,
     uint64_t *record_id)
 {
-    if (journal == NULL || !journal->initialized || recorded_at == NULL || payload == NULL ||
+    if (journal == NULL || !journal->initialized ||
+        !greenhouse_telemetry_message_id_is_valid(message_id) || recorded_at == NULL || payload == NULL ||
         payload_length == 0 || payload_length > GREENHOUSE_TELEMETRY_QUEUE_MAX_PACKET_SIZE ||
         record_id == NULL || journal->next_record_id == 0 ||
         journal->next_record_id == UINT64_MAX ||
         !greenhouse_time_is_valid_utc_timestamp(recorded_at) ||
-        strnlen(recorded_at, 25) != 24 ||
-        (journal->last_recorded_at[0] != '\0' &&
-         strcmp(recorded_at, journal->last_recorded_at) <= 0)) {
+        strnlen(recorded_at, 25) != 24) {
         return ESP_ERR_INVALID_ARG;
+    }
+    for (size_t index = 0; index < journal->record_count; ++index) {
+        if (strcmp(journal->records[index].message_id, message_id) == 0) return ESP_ERR_INVALID_ARG;
     }
     size_t live_count = 0;
     for (size_t index = 0; index < journal->record_count; ++index) {
@@ -609,15 +738,19 @@ esp_err_t greenhouse_telemetry_journal_enqueue(
         esp_err_t error = compact_journal(journal);
         if (error != ESP_OK) return error;
     }
+    if (!has_terminal_capacity(journal, payload_length)) return ESP_ERR_NO_MEM;
 
     greenhouse_telemetry_queue_record_t record = {
         .record_id = journal->next_record_id,
+        .message_id = {0},
         .recorded_at = {0},
         .payload_length = (uint32_t)payload_length,
         .state = GREENHOUSE_TELEMETRY_RECORD_PERSISTED,
         .retry_count = 0,
         .rejection_reason = {0},
+        .rejection_diagnostic_length = 0,
     };
+    memcpy(record.message_id, message_id, sizeof(record.message_id));
     memcpy(record.recorded_at, recorded_at, sizeof(record.recorded_at));
     journal_record_meta_t meta = {
         .record_id = record.record_id,
@@ -626,9 +759,12 @@ esp_err_t greenhouse_telemetry_journal_enqueue(
         .state = (uint8_t)record.state,
         .retry_count = 0,
         .reserved = {0},
+        .message_id = {0},
         .recorded_at = {0},
         .rejection_reason = {0},
+        .rejection_diagnostic_length = 0,
     };
+    memcpy(meta.message_id, message_id, sizeof(meta.message_id));
     memcpy(meta.recorded_at, recorded_at, sizeof(meta.recorded_at));
     uint8_t *event_payload = malloc(sizeof(meta) + payload_length);
     if (event_payload == NULL) return ESP_ERR_NO_MEM;
@@ -655,7 +791,8 @@ esp_err_t greenhouse_telemetry_journal_enqueue(
     journal->next_event_id++;
     journal->next_record_id++;
     journal->records[journal->record_count++] = record;
-    memcpy(journal->last_recorded_at, recorded_at, sizeof(journal->last_recorded_at));
+    if (journal->last_recorded_at[0] == '\0' || strcmp(recorded_at, journal->last_recorded_at) > 0)
+        memcpy(journal->last_recorded_at, recorded_at, sizeof(journal->last_recorded_at));
     *record_id = record.record_id;
     return ESP_OK;
 }
@@ -683,7 +820,7 @@ esp_err_t greenhouse_telemetry_journal_read_payload(
         if (error != ESP_OK) return error;
         if (header.magic != JOURNAL_EVENT_MAGIC) break;
         if (header.version != JOURNAL_FORMAT_VERSION) return ESP_ERR_INVALID_STATE;
-        if (header.payload_length > GREENHOUSE_TELEMETRY_QUEUE_MAX_PACKET_SIZE + sizeof(journal_record_meta_t) ||
+        if (header.payload_length > JOURNAL_MAX_EVENT_PAYLOAD ||
             header.total_length != event_size(header.payload_length) ||
             header.total_length > journal->bank_size - offset || header.total_length == 0 ||
             header.header_crc != crc32_bytes(&header, offsetof(journal_event_header_t, header_crc))) {
@@ -713,12 +850,13 @@ esp_err_t greenhouse_telemetry_journal_read_payload(
                     free(event_payload);
                     return ESP_ERR_INVALID_SIZE;
                 }
-                if (meta.payload_length + sizeof(meta) != header.payload_length ||
-                    meta.payload_crc != crc32_bytes(event_payload + sizeof(meta), meta.payload_length)) {
+                if (meta.rejection_diagnostic_length >= GREENHOUSE_TELEMETRY_QUEUE_DIAGNOSTIC_SIZE ||
+                    meta.payload_length + sizeof(meta) + meta.rejection_diagnostic_length != header.payload_length ||
+                    meta.payload_crc != crc32_bytes(event_payload + sizeof(meta) + meta.rejection_diagnostic_length, meta.payload_length)) {
                     free(event_payload);
                     return ESP_ERR_INVALID_RESPONSE;
                 }
-                memcpy(payload, event_payload + sizeof(meta), meta.payload_length);
+                memcpy(payload, event_payload + sizeof(meta) + meta.rejection_diagnostic_length, meta.payload_length);
                 if (payload_length != NULL) *payload_length = meta.payload_length;
                 payload[meta.payload_length] = '\0';
                 free(event_payload);
@@ -737,22 +875,55 @@ esp_err_t greenhouse_telemetry_journal_transition(
     greenhouse_telemetry_record_event_t event,
     const char *reason)
 {
+    return greenhouse_telemetry_journal_transition_with_diagnostic(
+        journal, record_id, event, reason, NULL);
+}
+
+esp_err_t greenhouse_telemetry_journal_transition_with_diagnostic(
+    greenhouse_telemetry_journal_t *journal,
+    uint64_t record_id,
+    greenhouse_telemetry_record_event_t event,
+    const char *reason,
+    const char *diagnostic)
+{
     if (journal == NULL || !journal->initialized) return ESP_ERR_INVALID_ARG;
     greenhouse_telemetry_queue_record_t *record = find_record(journal, record_id);
     if (record == NULL) return ESP_ERR_NOT_FOUND;
     if (event == GREENHOUSE_TELEMETRY_RECORD_EVENT_ACK_DROP &&
         record->state == GREENHOUSE_TELEMETRY_RECORD_REJECTED) {
-        return append_state(journal, record, GREENHOUSE_TELEMETRY_RECORD_DEAD_LETTER, reason);
+        return append_state(journal, record, GREENHOUSE_TELEMETRY_RECORD_DEAD_LETTER, reason, NULL);
     }
     greenhouse_telemetry_record_state_t next;
     if (!greenhouse_telemetry_record_transition(record->state, event, &next)) return ESP_ERR_INVALID_STATE;
-    esp_err_t error = append_state(journal, record, next, reason);
+    esp_err_t error = append_state(journal, record, next, reason, diagnostic);
     if (error != ESP_OK) return error;
     if (next == GREENHOUSE_TELEMETRY_RECORD_REJECTED) {
         record = find_record(journal, record_id);
         if (record == NULL) return ESP_ERR_NOT_FOUND;
-        return append_state(journal, record, GREENHOUSE_TELEMETRY_RECORD_DEAD_LETTER, reason);
+        return append_state(journal, record, GREENHOUSE_TELEMETRY_RECORD_DEAD_LETTER, reason, NULL);
     }
+    return ESP_OK;
+}
+
+esp_err_t greenhouse_telemetry_journal_read_diagnostic(
+    greenhouse_telemetry_journal_t *journal,
+    uint64_t record_id,
+    char *diagnostic,
+    size_t diagnostic_capacity,
+    size_t *diagnostic_length)
+{
+    if (journal == NULL || !journal->initialized || diagnostic == NULL) return ESP_ERR_INVALID_ARG;
+    const greenhouse_telemetry_queue_record_t *record = find_record(journal, record_id);
+    if (record == NULL) return ESP_ERR_NOT_FOUND;
+    const size_t length = record->rejection_diagnostic_length;
+    if (diagnostic_capacity <= length) return ESP_ERR_INVALID_SIZE;
+    if (length > 0) {
+        esp_err_t error = journal->io.read(journal->io.context,
+            record->rejection_diagnostic_offset, diagnostic, length);
+        if (error != ESP_OK) return error;
+    }
+    diagnostic[length] = '\0';
+    if (diagnostic_length != NULL) *diagnostic_length = length;
     return ESP_OK;
 }
 

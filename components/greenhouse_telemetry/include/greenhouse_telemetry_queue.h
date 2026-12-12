@@ -8,6 +8,7 @@
 
 esp_err_t greenhouse_telemetry_queue_init(void);
 esp_err_t greenhouse_telemetry_queue_enqueue(
+    const char *message_id,
     const char *recorded_at,
     const char *payload,
     size_t payload_length,
@@ -21,6 +22,16 @@ esp_err_t greenhouse_telemetry_queue_transition(
     uint64_t record_id,
     greenhouse_telemetry_record_event_t event,
     const char *reason);
+esp_err_t greenhouse_telemetry_queue_transition_with_diagnostic(
+    uint64_t record_id,
+    greenhouse_telemetry_record_event_t event,
+    const char *reason,
+    const char *diagnostic);
+esp_err_t greenhouse_telemetry_queue_read_diagnostic(
+    uint64_t record_id,
+    char *diagnostic,
+    size_t diagnostic_capacity,
+    size_t *diagnostic_length);
 esp_err_t greenhouse_telemetry_queue_next_pending(
     greenhouse_telemetry_queue_record_t *record);
 esp_err_t greenhouse_telemetry_queue_list_records(

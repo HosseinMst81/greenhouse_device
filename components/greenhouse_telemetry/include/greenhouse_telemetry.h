@@ -2,6 +2,7 @@
 
 #include <stddef.h>
 #include <stdbool.h>
+#include <stdint.h>
 
 #include "esp_err.h"
 
@@ -17,9 +18,10 @@ typedef enum {
 
 typedef struct {
     greenhouse_telemetry_ack_t outcome;
+    char message_id[37];
     char recorded_at[25];
     bool has_reason;
-    char reason[64];
+    char reason[101];
     bool has_rejected;
     int rejected_count;
 } greenhouse_telemetry_ack_message_t;
@@ -67,25 +69,32 @@ bool greenhouse_telemetry_record_transition(
     greenhouse_telemetry_record_state_t *next);
 
 typedef struct {
+    char message_id[37];
     char recorded_at[25];
     greenhouse_telemetry_transaction_state_t state;
 } greenhouse_telemetry_transaction_t;
 
-/** Validate and serialize one version-1 batch packet. */
+/** Validate and serialize one version-2 batch packet. */
+esp_err_t greenhouse_telemetry_generate_message_id(char message_id[37]);
+bool greenhouse_telemetry_message_id_is_valid(const char *message_id);
+
+/** Validate and serialize one version-2 batch packet. */
 esp_err_t greenhouse_telemetry_build_batch_packet(
-    const char *recorded_at, const greenhouse_telemetry_reading_t *readings,
+    const char *message_id, const char *recorded_at,
+    const greenhouse_telemetry_reading_t *readings,
     size_t reading_count, char *payload, size_t payload_size,
     size_t *serialized_size);
 
-/** Parse and validate the version-1 JSON terminal ACK. */
+/** Parse and validate the version-2 JSON terminal ACK. */
 esp_err_t greenhouse_telemetry_parse_ack(const char *payload, size_t payload_length,
                                           greenhouse_telemetry_ack_message_t *ack);
 
-/** Start the single in-flight packet transaction using its recordedAt identity. */
+/** Start the single in-flight packet transaction using its immutable messageId. */
 esp_err_t greenhouse_telemetry_transaction_begin(
-    greenhouse_telemetry_transaction_t *transaction, const char *recorded_at);
+    greenhouse_telemetry_transaction_t *transaction, const char *message_id,
+    const char *recorded_at);
 
-/** Accept only the first terminal ACK whose recordedAt matches the packet. */
+/** Accept only the first terminal ACK whose messageId matches the packet. */
 bool greenhouse_telemetry_transaction_accept_ack(
     greenhouse_telemetry_transaction_t *transaction,
     const greenhouse_telemetry_ack_message_t *ack);
