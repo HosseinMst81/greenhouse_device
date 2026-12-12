@@ -1,0 +1,228 @@
+# Smart Greenhouse Device
+
+ESP32 firmware for connecting a greenhouse device to the Smart Greenhouse
+Backend. The firmware currently provides Wi-Fi connectivity, UTC time sync,
+MQTT commissioning, and a flash-backed telemetry delivery queue. It includes a
+simulated telemetry batch for bring-up; physical sensor acquisition is not yet
+implemented.
+
+This guide is the starting point for firmware developers and hardware
+integrators. It describes the checked-in implementation. Hardware details that
+have not been confirmed are called out explicitly rather than guessed.
+
+## Project status
+
+| Area | Current state |
+| --- | --- |
+| MCU target | ESP32, `CONFIG_IDF_TARGET="esp32"` |
+| Flash | 4 MiB layout, with a 1.5 MiB factory app and a dedicated telemetry data partition |
+| Framework | ESP-IDF 6.1.1 in `dependencies.lock` (component manifest requires ESP-IDF 6.1 or newer) |
+| Network | Wi-Fi station mode; configure a 2.4 GHz network |
+| Transport | MQTT 3.1.1, QoS 1, TLS and certificate verification enabled by default |
+| Identity | Backend-provisioned Device UUID and Device API key |
+| Telemetry | Version-1 batch protocol, persistent local journal, background delivery and terminal Backend ACK handling |
+| Sensors | No physical sensor drivers or GPIO/I²C/SPI pin assignments are present; current three-reading batch is simulated |
+| Hardware acceptance | Host tests exist; physical power-loss, Wi-Fi, broker and sensor acceptance must be run on the target board |
+
+The repository does not identify the exact ESP32 module/development-board model,
+revision, antenna arrangement, power supply, or connector pinout. Confirm those
+from the board label and its vendor schematic before designing a carrier board
+or connecting sensors. Do not infer GPIO assignments from this firmware.
+
+## System workflow
+
+```mermaid
+flowchart TD
+    A[Power on / ESP-IDF app_main] --> B[Validate local Device and broker settings]
+    B --> C[Mount telemetry flash partition and recover journal]
+    C --> D[Start Wi-Fi station and acquire IP]
+    D --> E[Synchronize UTC clock with SNTP]
+    E --> F{Wi-Fi and time available?}
+    F -->|Yes| G[HTTP GET /livez diagnostic]
+    F -->|No| H[Continue with offline queue behavior]
+    G --> I[Start MQTT TLS session]
+    H --> I
+    I --> J{MQTT connected?}
+    J -->|Yes| K[Publish commissioning validation]
+    K --> L[Wait for broker PUBACK and validation session disconnect]
+    L --> M[Reconnect as provisioned Device]
+    J -->|No| N[Delivery task waits and retries]
+    M --> O[Start telemetry delivery task]
+    N --> O
+    O --> P[Subscribe to device ACK topic; require SUBACK]
+    P --> Q[Read oldest pending immutable journal record]
+    Q --> R[Publish telemetry at QoS 1]
+    R --> S[Wait for broker PUBACK]
+    S --> T[Wait for matching Backend DONE or DROP]
+    T -->|DONE| U[Commit completed state]
+    T -->|DROP| V[Commit dead-letter state and reason]
+    T -->|Timeout / disconnect| W[Commit retry state and back off]
+    W --> P
+    U --> Q
+    V --> Q
+    X[Application sensor task / future integration] --> Y[greenhouse_telemetry_submit_batch]
+    Y --> Z[Validate, serialize and persist packet]
+    Z --> Q
+```
+
+`PUBACK` means the MQTT broker accepted the QoS 1 publish. Only the matching
+application-level Backend outcome completes or dead-letters a record. The
+delivery task processes one application packet at a time because the current
+Backend ACK contract correlates by `recordedAt` and has no stable packet ID.
+
+## Repository map
+
+| Path | Responsibility |
+| --- | --- |
+| `main/main.c` | Firmware startup and component orchestration |
+| `components/greenhouse_wifi/` | Wi-Fi station lifecycle and IP events |
+| `components/greenhouse_time/` | SNTP synchronization and UTC timestamps |
+| `components/greenhouse_http/` | HTTP health diagnostic (`GET /livez`) |
+| `components/greenhouse_mqtt/` | MQTT/TLS transport, QoS acknowledgements, subscriptions and reconnect |
+| `components/greenhouse_validation/` | Backend connectivity validation message and session transition |
+| `components/greenhouse_telemetry/` | Packet validation, durable queue, journal and delivery task |
+| `docs/commissioning.md` | Backend provisioning and commissioning workflow |
+| `docs/hardware-and-bringup.md` | Hardware facts, bench setup and first-flash procedure |
+| `docs/telemetry-delivery-reliability.md` | Queue format, delivery semantics, recovery and limitations |
+| `tests/host/` | Native host-side protocol and journal tests |
+
+Component guides sit beside their implementation. Public interfaces are under
+each component's `include/` directory.
+
+## Requirements
+
+- ESP32 target hardware with at least 4 MiB flash, matching `partitions.csv`.
+- USB data cable and a serial port supported by the board's USB/UART bridge.
+- A 2.4 GHz Wi-Fi network with DNS and outbound access to the configured
+  Backend, MQTT broker, and SNTP server.
+- Backend-provisioned Device UUID, raw Device API key, MQTT broker hostname and
+  port, and the appropriate broker trust chain.
+- ESP-IDF 6.1.1 and its Python/toolchain dependencies. The component manifests
+  declare ESP-IDF 6.1 or newer; the lock file records the tested dependency set.
+- A C compiler for the native host tests (Apple Clang or GCC).
+
+See [Hardware and bring-up](docs/hardware-and-bringup.md) for the known board
+constraints, serial-port discovery, and bench procedure.
+
+## Configure, build and flash
+
+From the project root on macOS, activate the ESP-IDF environment. Adjust the
+activation script path if ESP-IDF was installed elsewhere:
+
+```bash
+source "$HOME/.espressif/tools/activate_idf_v6.1.1.sh"
+idf.py --version
+idf.py set-target esp32
+idf.py menuconfig
+```
+
+In `menuconfig`, configure the values under **Greenhouse Wi-Fi Configuration**,
+**Greenhouse MQTT Configuration**, and **Greenhouse Time Configuration**. Set
+the Backend base URL under **Greenhouse HTTP Configuration** if the health-check
+endpoint is hosted somewhere other than the checked-in default. Keep MQTT TLS
+and certificate verification enabled for normal deployments. The detailed
+settings and credential handling rules are in
+[Commissioning](docs/commissioning.md).
+
+Build and run the host tests:
+
+```bash
+idf.py build
+tests/host/run.sh
+```
+
+Find the serial device and flash the board (replace the example port):
+
+```bash
+ls /dev/cu.*
+idf.py -p /dev/cu.usbserial-XXXX flash monitor
+```
+
+On Linux, serial devices commonly appear under `/dev/ttyUSB*` or `/dev/ttyACM*`.
+Use the port exposed by the actual board. Close other serial monitors before
+flashing.
+
+The checked-in partition table reserves the `telemetry` data partition for the
+durable journal. Changing the partition layout or erasing flash can destroy
+queued telemetry. Treat `idf.py erase-flash` as a data-destructive operation and
+use it only when the queue contents may be discarded.
+
+## Configure the device
+
+Open `idf.py menuconfig` and set these local values:
+
+| Menu | Setting | Required value |
+| --- | --- | --- |
+| Greenhouse Wi-Fi | Wi-Fi SSID / Password | Target 2.4 GHz network credentials |
+| Greenhouse MQTT | Provisioned Device ID | UUID returned by Backend provisioning |
+| Greenhouse MQTT | Newly provisioned Device API key | Raw key returned by the same provisioning operation |
+| Greenhouse MQTT | Broker hostname / port | Endpoint supplied for the Backend environment |
+| Greenhouse MQTT | TLS verification | Enabled for TLS deployments (default) |
+| Greenhouse Time | SNTP server | Reachable time server (default `pool.ntp.org`) |
+| Greenhouse HTTP | Backend base URL | URL used only for the `/livez` diagnostic |
+
+Device identity and broker values are intentionally empty in the checked-in
+defaults. They must be provisioned and supplied locally. The API key is stored
+in the Git-ignored `sdkconfig`; never commit or share `sdkconfig`, credential
+exports, or logs containing secrets. For a private broker CA, use the local
+`components/greenhouse_mqtt/certs/broker_ca.pem` file described in the MQTT
+component guide.
+
+## Telemetry contract
+
+The device publishes one version-1 JSON batch to
+`devices/{deviceId}/telemetry` at QoS 1 and subscribes to
+`devices/{deviceId}/ack` at QoS 1. The Backend ACK must echo the exact
+`recordedAt` timestamp and provide `outcome: DONE` or `outcome: DROP`.
+
+The current demo batch is:
+
+| Metric | Value | Unit |
+| --- | ---: | --- |
+| `temp_ambient_1` | 24.5 | °C |
+| `humidity_ambient_1` | 90 | % |
+| `co2_level` | 1200 | ppm |
+
+These are simulated values, not readings from attached sensors. Future sensor
+integration should call `greenhouse_telemetry_submit_batch()` with a valid UTC
+timestamp and 1–32 unique metric readings. The function returns after the packet
+has been validated and committed to the local queue; background delivery then
+handles MQTT and Backend acknowledgements.
+
+The queue retains the original serialized packet for retries, recovers records
+after reboot, and stores Backend `DROP` outcomes in dead-letter state. Its
+current limits are 64 record slots and 16 KiB per serialized packet, further
+bounded by the dedicated flash partition. Queue-full and flash errors are
+reported to the caller and logs; pending records are not overwritten to make
+room for a new sample.
+
+## Verification and known gaps
+
+Run `tests/host/run.sh` after building once so ESP-IDF Component Manager has
+resolved the `espressif/cjson` dependency. The tests cover packet and ACK
+validation, lifecycle transitions, persistent journal recovery, interrupted
+writes, capacity and compaction behavior.
+
+The host suite does not verify the ESP32 flash driver, power-loss behavior on
+real hardware, Wi-Fi coverage, TLS trust configuration, broker authorization,
+Backend persistence, or sensor accuracy. There are no checked-in sensor
+drivers, electrical schematics, connector tables, GPIO assignments, or
+calibration procedures yet. Those must be supplied and verified as part of the
+hardware integration work before a physical sensor assembly can be reproduced
+from this repository alone.
+
+## Developer workflow
+
+1. Read this README and the component guide for the code being changed.
+2. Read the relevant design note in `docs/` before changing wire contracts,
+   persistent storage, commissioning, or board configuration.
+3. Keep hardware credentials and local `sdkconfig` values out of Git.
+4. Add focused host tests for protocol, lifecycle, and journal behavior.
+5. Build with the pinned ESP-IDF environment and run `tests/host/run.sh`.
+6. For hardware-facing changes, record the exact board revision, wiring,
+   firmware commit, test setup, and observed serial milestones in the change
+   report.
+
+For the physical workflow, start with
+[Hardware and bring-up](docs/hardware-and-bringup.md). For the Backend sequence,
+see [Commissioning](docs/commissioning.md).
