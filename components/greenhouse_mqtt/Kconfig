@@ -36,6 +36,7 @@ menu "Greenhouse MQTT Configuration"
         range 15 300
         default 60
 
+
     config GREENHOUSE_MQTT_CONNECT_TIMEOUT_MS
         int "MQTT connection timeout (milliseconds)"
         range 1000 120000
