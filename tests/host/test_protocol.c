@@ -25,6 +25,9 @@ static void test_timestamp_validation(void)
     assert(greenhouse_time_utc_timestamp_to_epoch_milliseconds(
         "2026-12-11T00:00:00.123Z", &epoch_milliseconds) == ESP_OK);
     assert(epoch_milliseconds == UINT64_C(1796947200123));
+    assert(!greenhouse_time_utc_epoch_is_trusted(false, epoch_milliseconds));
+    assert(!greenhouse_time_utc_epoch_is_trusted(true, UINT64_C(1577836799999)));
+    assert(greenhouse_time_utc_epoch_is_trusted(true, UINT64_C(1577836800000)));
 }
 
 static void test_validation_message(void)

@@ -3,6 +3,8 @@
 #include <string.h>
 #include <stdint.h>
 
+#define GREENHOUSE_TIME_MIN_VALID_EPOCH_MILLISECONDS UINT64_C(1577836800000)
+
 static bool is_leap_year(int year)
 {
     return (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
@@ -73,4 +75,9 @@ esp_err_t greenhouse_time_utc_timestamp_to_epoch_milliseconds(
         (uint64_t)(timestamp[21] - '0') * 10U + (uint64_t)(timestamp[22] - '0');
     *milliseconds = epoch_seconds * 1000U + milliseconds_part;
     return ESP_OK;
+}
+
+bool greenhouse_time_utc_epoch_is_trusted(bool synchronized, uint64_t milliseconds)
+{
+    return synchronized && milliseconds >= GREENHOUSE_TIME_MIN_VALID_EPOCH_MILLISECONDS;
 }

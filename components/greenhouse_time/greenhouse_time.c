@@ -24,7 +24,12 @@ esp_err_t greenhouse_time_get_trusted_utc_milliseconds(uint64_t *milliseconds)
     if (gettimeofday(&now, NULL) != 0 || now.tv_sec < GREENHOUSE_TIME_MIN_VALID_EPOCH) {
         return ESP_ERR_INVALID_STATE;
     }
-    *milliseconds = (uint64_t)now.tv_sec * 1000U + (uint64_t)now.tv_usec / 1000U;
+    const uint64_t current_milliseconds = (uint64_t)now.tv_sec * 1000U +
+                                         (uint64_t)now.tv_usec / 1000U;
+    if (!greenhouse_time_utc_epoch_is_trusted(s_utc_trusted, current_milliseconds)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    *milliseconds = current_milliseconds;
     return ESP_OK;
 }
 

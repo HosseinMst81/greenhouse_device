@@ -19,5 +19,8 @@ esp_err_t greenhouse_time_get_trusted_utc_milliseconds(uint64_t *milliseconds);
 esp_err_t greenhouse_time_utc_timestamp_to_epoch_milliseconds(
     const char *timestamp, uint64_t *milliseconds);
 
+/** Validate an epoch-millisecond clock reading against the current-boot SNTP trust flag. */
+bool greenhouse_time_utc_epoch_is_trusted(bool synchronized, uint64_t milliseconds);
+
 /** Validate the exact YYYY-MM-DDTHH:MM:SS.mmmZ UTC timestamp form. */
 bool greenhouse_time_is_valid_utc_timestamp(const char *timestamp);
