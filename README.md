@@ -170,9 +170,11 @@ Open `idf.py menuconfig` and set these local values:
 Device identity and broker values are intentionally empty in the checked-in
 defaults. They must be provisioned and supplied locally. The API key is stored
 in the Git-ignored `sdkconfig`; never commit or share `sdkconfig`, credential
-exports, or logs containing secrets. For a private broker CA, use the local
-`components/greenhouse_mqtt/certs/broker_ca.pem` file described in the MQTT
-component guide.
+exports, or logs containing secrets. The public broker Root CA certificate is
+tracked at `components/greenhouse_mqtt/certs/broker_ca.pem` and embedded in the
+firmware; its private signing key is stored outside this repository. See the
+MQTT component guide and [Commissioning](docs/commissioning.md) for trust-anchor
+handling and fingerprint verification.
 
 ## Telemetry contract
 
