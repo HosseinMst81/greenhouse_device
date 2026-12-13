@@ -86,11 +86,15 @@ Confirm these milestones in the serial output:
    Backend environment.
 6. The telemetry task subscribes to `devices/{deviceId}/ack` at QoS 1 and logs
    `Backend ACK subscription is active after successful SUBACK`.
-7. The queue remains idle until real sensor acquisition submits a sample.
+7. If no sensor provider is configured, periodic acquisition remains disabled.
+   For a connected simulator test, explicitly enable
+   `CONFIG_GREENHOUSE_TELEMETRY_ENABLE_SIMULATED_SENSORS` and verify that logs
+   identify the provider as `DETERMINISTIC_SIMULATION`.
 
-No normal-startup path publishes the simulated demo values. When a real sensor
-task is available, it must call `greenhouse_telemetry_submit_batch()` with a
-valid UTC timestamp and 1–32 actual readings.
+The normal configuration keeps simulated sampling disabled. A physical sensor
+provider must supply the complete required metric set and report unavailable,
+invalid and stale readings explicitly. Only complete valid batches are submitted
+through `greenhouse_telemetry_submit_batch()`.
 
 ## 5. Verify Backend persistence and terminal ACK
 
@@ -137,6 +141,8 @@ each case and record serial logs plus Backend receipt/measurement evidence.
 | --- | --- | --- |
 | SNTP unavailable at startup | Block DNS or outbound UDP/123 during startup, then restore it | Background retries follow the bounded 5-second-to-5-minute backoff; trusted UTC becomes available without reboot |
 | Wi-Fi loss | Disconnect the access point while samples are submitted | New records remain committed; no existing pending record is overwritten |
+| Four-hour network outage | Keep the ESP32 powered, enable a verified sensor provider, block Broker/Backend delivery for four hours | At 60-second sampling, 240 complete batches are durably queued; no pending record is overwritten |
+| Power loss | Remove board power after known committed records exist, then reboot | No samples are claimed during the outage; committed records recover and delivery waits for trusted UTC |
 | Broker loss | Stop/restrict the broker, submit samples, then restore it | Reconnect and retry preserve the original packet bytes and `messageId` |
 | Expiry while broker is offline | Keep trusted UTC synchronized, disconnect the broker through a packet's 24-hour deadline, then restore it | Packet becomes terminal `EXPIRED` while disconnected, is reclaimed by compaction, and is never published after reconnect |
 | Backend ACK delay | Allow broker PUBACK but delay/drop the terminal ACK | Record remains pending after PUBACK; retry reuses the same `messageId` |
