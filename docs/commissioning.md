@@ -20,6 +20,12 @@ key is used as the MQTT password. The firmware validates that the Device ID is
 UUID-shaped and that the API key and broker hostname are present. It never logs
 the credential values.
 
+The local EMQX broker uses a private Root CA. Its public trust anchor is tracked
+at `components/greenhouse_mqtt/certs/broker_ca.pem` and is embedded in firmware.
+The corresponding CA private key is kept outside this repository on the host and
+must never be copied to a device or committed. Confirm the CA fingerprint with
+the broker deployment before building or commissioning devices.
+
 ## Local configuration
 
 Run `idf.py menuconfig` and configure:
@@ -41,10 +47,17 @@ Run `idf.py menuconfig` and configure:
 
 The Device ID and API key are intentionally blank in `sdkconfig.defaults`.
 Local `sdkconfig` is Git-ignored. Never commit or share it, config dumps, or
-serial logs that may contain environment details. For a private broker CA,
-place the PEM chain at `components/greenhouse_mqtt/certs/broker_ca.pem`; this
-local file is Git-ignored and embedded in the firmware. TLS certificate
-verification must remain enabled.
+serial logs that may contain environment details. The public broker Root CA at
+`components/greenhouse_mqtt/certs/broker_ca.pem` is embedded in firmware; the
+Root CA private key is not present in this repository. TLS certificate and
+broker IP identity verification must remain enabled.
+
+The broker server certificate must also identify the configured broker
+hostname or IP address in its Subject Alternative Name (SAN). When the device
+connects to an IP address, the certificate needs a matching `iPAddress` SAN.
+Trusting the issuing CA verifies the certificate chain; ESP-TLS separately
+checks the broker identity. Both checks must pass. Do not disable hostname
+matching to accommodate a certificate that lacks the required SAN.
 
 ## Startup and commissioning sequence
 
