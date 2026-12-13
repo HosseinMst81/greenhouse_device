@@ -44,8 +44,9 @@ The checked-in 4 MiB layout is:
 
 The telemetry queue uses ESP-IDF Wear Levelling over the `telemetry` partition.
 Its journal maintains two banks for recovery and compaction. The application
-supports at most 64 record slots and 16 KiB per packet; usable backlog also
-depends on journal metadata and live records. See
+supports at most 300 record slots and 16 KiB per packet; usable backlog also
+depends on journal metadata and live records. At the 60-second default, the
+300-slot limit provides five hours for the current three-reading packet. See
 [`telemetry-delivery-reliability.md`](telemetry-delivery-reliability.md).
 
 **Flash erasure loses local telemetry.** Avoid `idf.py erase-flash` on a device
