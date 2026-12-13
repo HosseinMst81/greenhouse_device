@@ -122,7 +122,7 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base,
         s_connection_refusal_code = -1;
         xEventGroupClearBits(s_events, MQTT_DISCONNECTED_BIT);
         xEventGroupSetBits(s_events, MQTT_CONNECTED_BIT);
-        ESP_LOGI(TAG, "Persistent MQTT session established (session_present=%d)",
+        ESP_LOGI(TAG, "MQTT CONNECT accepted by broker (session_present=%d)",
                  event->session_present);
         notify_application(GREENHOUSE_MQTT_EVENT_CONNECTED, NULL, NULL, 0);
         break;
@@ -240,6 +240,7 @@ esp_err_t greenhouse_mqtt_init(void)
 #else
                 .crt_bundle_attach = esp_crt_bundle_attach,
 #endif
+                .skip_cert_common_name_check = false,
 #endif
             },
         },
@@ -306,8 +307,14 @@ esp_err_t greenhouse_mqtt_wait_connected(uint32_t timeout_ms)
     const EventBits_t bits = xEventGroupWaitBits(s_events, MQTT_CONNECTED_BIT,
                                                   pdTRUE, pdFALSE,
                                                   pdMS_TO_TICKS(timeout_ms));
-    if ((bits & MQTT_CONNECTED_BIT) != 0 || s_connected) {
+    // A CONNECTED event can be followed by DISCONNECTED before this waiter
+    // resumes. Do not report that stale CONNACK as a currently live session.
+    if (s_connected) {
         return ESP_OK;
+    }
+    if ((bits & MQTT_CONNECTED_BIT) != 0) {
+        ESP_LOGW(TAG, "MQTT CONNECT was followed by disconnect before connection wait completed");
+        return ESP_ERR_INVALID_STATE;
     }
     if (s_connection_refusal_code == 4 || s_connection_refusal_code == 5) {
         return ESP_ERR_NOT_ALLOWED;
@@ -354,7 +361,7 @@ esp_err_t greenhouse_mqtt_reconnect_bounded(void)
             const esp_err_t wait_error = greenhouse_mqtt_wait_connected(
                 CONFIG_GREENHOUSE_MQTT_CONNECT_TIMEOUT_MS);
             if (wait_error == ESP_OK) {
-                ESP_LOGI(TAG, "MQTT reconnect succeeded on attempt %d", attempt);
+                ESP_LOGI(TAG, "Broker accepted MQTT CONNECT on reconnect attempt %d", attempt);
                 return ESP_OK;
             }
             if (wait_error == ESP_ERR_NOT_ALLOWED) {
@@ -387,6 +394,10 @@ esp_err_t greenhouse_mqtt_subscribe(const char *topic, int qos, uint32_t timeout
                                                   pdTRUE, pdFALSE,
                                                   pdMS_TO_TICKS(timeout_ms));
     if ((bits & MQTT_SUBSCRIBED_BIT) == 0 || s_last_suback_id != message_id) {
+        if (!s_connected) {
+            ESP_LOGE(TAG, "MQTT disconnected before SUBACK for %s (message id=%d)", topic, message_id);
+            return ESP_ERR_INVALID_STATE;
+        }
         ESP_LOGE(TAG, "MQTT SUBACK timed out for %s", topic);
         return ESP_ERR_TIMEOUT;
     }
@@ -433,6 +444,10 @@ esp_err_t greenhouse_mqtt_wait_published(int message_id, uint32_t timeout_ms)
                                                   pdTRUE, pdFALSE,
                                                   pdMS_TO_TICKS(timeout_ms));
     if ((bits & MQTT_PUBLISHED_BIT) == 0 || s_last_puback_id != message_id) {
+        if (!s_connected) {
+            ESP_LOGE(TAG, "MQTT disconnected before PUBACK for message id=%d", message_id);
+            return ESP_ERR_INVALID_STATE;
+        }
         ESP_LOGE(TAG, "MQTT PUBACK timed out for message id=%d", message_id);
         return ESP_ERR_TIMEOUT;
     }
