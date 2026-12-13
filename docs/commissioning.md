@@ -43,7 +43,9 @@ Run `idf.py menuconfig` and configure:
 | Greenhouse HTTP | Backend base URL | Used only for `GET /livez`; default is a development-network URL. |
 | Greenhouse Telemetry | ACK timeout | Default 60 seconds. |
 | Greenhouse Telemetry | Retry base / maximum | Defaults are 5 / 60 seconds. |
-| Greenhouse Telemetry | Queue high-water threshold | Default 48 records. |
+| Greenhouse Telemetry | Queue high-water threshold | Default 240 records (300-record slot capacity). |
+| Greenhouse Telemetry | Sampling interval | Default 60 seconds; set to 15 seconds for connected stress testing. |
+| Greenhouse Telemetry | Enable simulated sensors | Disabled by default; enable only for isolated development testing. |
 
 The Device ID and API key are intentionally blank in `sdkconfig.defaults`.
 Local `sdkconfig` is Git-ignored. Never commit or share it, config dumps, or
@@ -70,9 +72,9 @@ matching to accommodate a certificate that lacks the required SAN.
 3. Initialize and start Wi-Fi, scan, connect, and wait up to 30 seconds for an
    IP address. Wi-Fi unavailability is logged; persisted telemetry remains on
    flash.
-4. Attempt SNTP synchronization. The firmware can deliver previously queued
-   packets without a fresh time sync, but it does not create a new telemetry
-   packet until a sensor task submits a sample.
+4. Attempt SNTP synchronization. New samples and queued packet delivery require
+   trusted UTC; if synchronization fails, the background retry task continues
+   and sampling cycles are skipped until trusted time becomes available.
 5. When both Wi-Fi and time are available, issue HTTP `GET /livez` as a
    diagnostic. A failed health check is logged and does not itself stop MQTT.
 6. Initialize and start MQTT 3.1.1. TLS and certificate verification are on by
@@ -87,10 +89,10 @@ matching to accommodate a certificate that lacks the required SAN.
 8. Start the durable telemetry delivery task. It reconnects when necessary,
    subscribes to `devices/{deviceId}/ack` at QoS 1, and requires a successful
    SUBACK before publishing telemetry.
-9. Leave the queue idle until a real sensor acquisition task calls
-   `greenhouse_telemetry_submit_batch()`. The simulated
-   `greenhouse_telemetry_send_test_batch()` helper is available for an explicitly
-   isolated test environment and is not invoked during normal startup.
+9. Start periodic acquisition only when a sensor provider is configured. No
+   provider is enabled by default. For isolated development, explicitly enable
+   `GREENHOUSE_TELEMETRY_ENABLE_SIMULATED_SENSORS`; the deterministic simulated
+   readings are labelled in logs and are not physical sensor evidence.
 
 The MQTT component owns transport lifecycle and QoS acknowledgements. The
 validation component owns the commissioning message and expected session
