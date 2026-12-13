@@ -1,9 +1,10 @@
 # Smart Greenhouse Device
 
 ESP32 firmware for connecting a greenhouse device to the Smart Greenhouse
-Backend. The firmware currently provides Wi-Fi connectivity, UTC time sync,
-MQTT commissioning, and a flash-backed telemetry delivery queue. An opt-in
-simulated batch helper is available for isolated bring-up tests; physical sensor
+Backend. The firmware provides Wi-Fi connectivity, UTC time sync, MQTT
+commissioning, a flash-backed telemetry delivery queue, and configurable
+periodic acquisition through a sensor-provider interface. The only implemented
+provider is an explicitly enabled deterministic simulator; physical sensor
 acquisition is not yet implemented.
 
 This guide is the starting point for firmware developers and hardware
@@ -20,8 +21,8 @@ have not been confirmed are called out explicitly rather than guessed.
 | Network | Wi-Fi station mode; configure a 2.4 GHz network |
 | Transport | MQTT 3.1.1, QoS 1, TLS and certificate verification enabled by default |
 | Identity | Backend-provisioned Device UUID and Device API key |
-| Telemetry | Backend Protocol v2, UUIDv4 packet identity, persistent local journal, background delivery and terminal ACK handling |
-| Sensors | No physical sensor drivers or GPIO/I²C/SPI pin assignments are present; no simulated values are published during normal startup |
+| Telemetry | Backend Protocol v2, UUIDv4 packet identity, persistent local journal, periodic sampling task, background delivery and terminal ACK handling |
+| Sensors | Deterministic simulation is opt-in; no physical sensor drivers or GPIO/I²C/SPI pin assignments are present |
 | Hardware acceptance | Host tests exist; physical power-loss, Wi-Fi, broker and sensor acceptance must be run on the target board |
 
 The repository does not identify the exact ESP32 module/development-board model,
@@ -64,7 +65,8 @@ flowchart TD
     Z --> P
     X --> P
     Y --> P
-    SENSOR[Application sensor task / future integration] --> SUBMIT[greenhouse_telemetry_submit_batch]
+    SENSOR[Configured sensor provider] --> SAMPLE[Periodic acquisition task]
+    SAMPLE --> SUBMIT[greenhouse_telemetry_submit_batch]
     SUBMIT --> VALIDATE[Validate, serialize and persist packet]
     VALIDATE --> P
 ```
@@ -85,6 +87,7 @@ Backend ACKs using the immutable UUIDv4 `messageId` stored with each packet.
 | `components/greenhouse_mqtt/` | MQTT/TLS transport, QoS acknowledgements, subscriptions and reconnect |
 | `components/greenhouse_validation/` | Backend connectivity validation message and session transition |
 | `components/greenhouse_telemetry/` | Packet validation, durable queue, journal and delivery task |
+| `components/greenhouse_sampling/` | Periodic scheduler, sensor-provider interface and opt-in simulator |
 | `docs/commissioning.md` | Backend provisioning and commissioning workflow |
 | `docs/hardware-and-bringup.md` | Hardware facts, bench setup and first-flash procedure |
 | `docs/telemetry-delivery-reliability.md` | Queue format, delivery semantics, recovery and limitations |
@@ -186,7 +189,7 @@ packet. A terminal ACK must carry the same `messageId`; `recordedAt` is sample
 time and is not used for correlation. See the authoritative [Backend Telemetry
 Protocol v2](https://github.com/HosseinMst81/Smart-Greenhouse-Platform-/blob/integration/backend/doc/Telemetry-Protocol-v2.md).
 
-The current demo batch is:
+The opt-in deterministic simulator returns:
 
 | Metric | Value | Unit |
 | --- | ---: | --- |
@@ -194,12 +197,14 @@ The current demo batch is:
 | `humidity_ambient_1` | 90 | % |
 | `co2_level` | 1200 | ppm |
 
-These are simulated values, not readings from attached sensors. Future sensor
-integration should call `greenhouse_telemetry_submit_batch()` with a valid UTC
-timestamp and 1–32 unique metric readings. The function generates a new UUIDv4
-for every newly submitted batch and returns after the packet
-has been validated and committed to the local queue; background delivery then
-handles MQTT and Backend acknowledgements.
+These are simulated values, not readings from attached sensors. Periodic
+acquisition defaults to 60 seconds. Set
+`CONFIG_GREENHOUSE_TELEMETRY_SAMPLE_INTERVAL_SECONDS=15` for connected
+development/stress testing. The simulator is disabled unless
+`CONFIG_GREENHOUSE_TELEMETRY_ENABLE_SIMULATED_SENSORS=y` is explicitly set.
+Without a configured provider, the acquisition task remains disabled. A provider
+must return all three required metrics as finite, valid readings; incomplete,
+stale, unavailable, or invalid batches are skipped.
 
 The queue retains the original serialized packet for retries, recovers records
 after reboot, and stores Backend `DROP` outcomes as terminal records with only
@@ -210,10 +215,14 @@ background task retries at 5, 10, 20, 40, 80, 160 and then 300 second intervals
 until synchronization succeeds. The retry task makes trusted UTC available to
 telemetry without a reboot. Its trust flag is reset on every boot.
 
-The queue's current limits are 64 record slots and 16 KiB per serialized packet,
-further bounded by the dedicated flash partition. Queue-full and flash errors
-are reported to the caller and logs; pending records are not overwritten to
-make room for a new sample.
+The queue's current limits are 300 record slots and 16 KiB per serialized packet,
+further bounded by the dedicated flash partition. At the 60-second default this
+provides five hours of 237-byte three-reading batches, including a 25% margin
+over the four-hour target. At 15 seconds it provides 75 minutes. Larger packets
+are limited by journal byte capacity. Queue-full and flash errors are reported;
+pending records are never overwritten. See
+[`docs/telemetry-delivery-reliability.md`](docs/telemetry-delivery-reliability.md)
+for the full storage, RAM and Flash-write calculations.
 
 ## Verification and known gaps
 
