@@ -2,8 +2,8 @@
 
 This component validates and serializes version-2 telemetry batches, commits
 immutable packets to the flash-backed journal, and runs a background MQTT
-delivery task. It does not acquire physical sensor readings or schedule periodic
-sampling.
+delivery task. Periodic acquisition is owned by the separate
+`greenhouse_sampling` component.
 
 ## Data flow
 
@@ -23,8 +23,8 @@ sampling.
    the record to retry with bounded backoff. Every packet expires 24 hours after
    its original `recordedAt` timestamp.
 
-The demo helper `greenhouse_telemetry_send_test_batch()` submits these simulated
-values:
+The isolated demo helper `greenhouse_telemetry_send_test_batch()` submits these
+simulated values:
 
 | Metric | Value | Unit |
 | --- | ---: | --- |
@@ -32,8 +32,11 @@ values:
 | `humidity_ambient_1` | 90 | percent |
 | `co2_level` | 1200 | ppm |
 
-These are not sensor measurements. Sensor integration should use the public
-submission function after acquiring and validating real readings.
+These helper values are not sensor measurements. The periodic development
+provider is separate and remains disabled unless
+`GREENHOUSE_TELEMETRY_ENABLE_SIMULATED_SENSORS` is explicitly enabled. Physical
+sensor providers must use the public submission path after returning and
+validating a complete batch.
 
 ## Packet and queue limits
 
@@ -43,9 +46,17 @@ submission function after acquiring and validating real readings.
 - `recordedAt` must be a canonical UTC timestamp with millisecond precision. Its
   fixed `expiresAt` deadline is persisted as `recordedAt + 86,400,000 ms`.
 - Serialized packet size is limited to 16 KiB.
-- Queue metadata supports at most 64 record slots and the flash partition has a
+- Queue metadata supports at most 300 record slots and the flash partition has a
   finite byte capacity. The queue rejects a new enqueue when its live-record
   limit or storage budget is exhausted; it does not overwrite pending records.
+
+At the 60-second default, 300 slots hold five hours of the current 237-byte
+three-reading packet, covering the four-hour offline target with a 25% margin.
+At 15 seconds, the same slot limit holds 75 minutes. Sampling continues during a
+network outage while the ESP32 remains powered and trusted UTC is available.
+During power loss, no samples are acquired; previously committed records recover
+after reboot. The full flash, RAM, compaction and wear calculations are in
+[`docs/telemetry-delivery-reliability.md`](../../docs/telemetry-delivery-reliability.md).
 
 The journal uses CRC-protected, append-only events and commit markers. The
 immutable packet and fixed expiration deadline are stored together. Two journal
@@ -89,7 +100,9 @@ Under **Greenhouse Telemetry Configuration** in `idf.py menuconfig`:
 | `GREENHOUSE_TELEMETRY_ACK_TIMEOUT_MS` | 60000 ms | Wait for Backend terminal ACK after PUBACK |
 | `GREENHOUSE_TELEMETRY_RETRY_BASE_MS` | 5000 ms | Retry backoff base |
 | `GREENHOUSE_TELEMETRY_RETRY_MAX_MS` | 60000 ms | Retry backoff ceiling |
-| `GREENHOUSE_TELEMETRY_QUEUE_HIGH_WATER` | 48 records | Queue warning threshold |
+| `GREENHOUSE_TELEMETRY_QUEUE_HIGH_WATER` | 240 records | Queue warning threshold |
+| `GREENHOUSE_TELEMETRY_SAMPLE_INTERVAL_SECONDS` | 60 seconds | Periodic acquisition interval; set to 15 for connected stress testing |
+| `GREENHOUSE_TELEMETRY_ENABLE_SIMULATED_SENSORS` | disabled | Explicitly enable deterministic simulated readings; keep disabled for production |
 
 See [`docs/telemetry-delivery-reliability.md`](../../docs/telemetry-delivery-reliability.md)
 for journal recovery, delivery guarantees and known limits.
