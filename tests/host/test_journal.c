@@ -511,7 +511,7 @@ static void test_queue_limit_and_corrupt_partition_protection(void)
         enqueue(journal, payload, &id);
     }
     const esp_err_t overflow_result = greenhouse_telemetry_journal_enqueue(
-        journal, "550e8400-e29b-41d4-a716-0000000000ff", "2026-12-11T00:00:01.000Z", "overflow", 8, &id);
+        journal, "550e8400-e29b-41d4-a716-000000000fff", "2026-12-11T00:00:01.000Z", "overflow", 8, &id);
     if (overflow_result != ESP_ERR_NO_MEM) fprintf(stderr, "overflow returned %d\n", overflow_result);
     assert(overflow_result == ESP_ERR_NO_MEM);
 
@@ -577,8 +577,8 @@ static void test_byte_capacity_reserves_terminal_ack(void)
         if (accepted == 0) first_id = record_id;
         accepted++;
     }
-    assert(result == ESP_OK);
-    assert(accepted == GREENHOUSE_TELEMETRY_QUEUE_MAX_RECORDS);
+    assert(result == ESP_ERR_NO_MEM);
+    assert(accepted == 75);
     greenhouse_telemetry_queue_stats_t stats;
     assert(greenhouse_telemetry_journal_stats(journal, &stats) == ESP_OK);
     assert(stats.pending_count == accepted);
@@ -592,6 +592,56 @@ static void test_byte_capacity_reserves_terminal_ack(void)
     assert(memcmp(restored, payload, GREENHOUSE_TELEMETRY_QUEUE_MAX_PACKET_SIZE) == 0);
     free(restored);
     free(payload);
+    free(journal);
+    free(flash);
+}
+
+static void test_four_hour_capacity_and_large_live_set_compaction(void)
+{
+    fake_flash_t *flash = malloc(sizeof(*flash));
+    greenhouse_telemetry_journal_t *journal = calloc(1, sizeof(*journal));
+    assert(flash != NULL && journal != NULL);
+    init_flash(flash);
+    init_journal(journal, flash);
+
+    char payload[238];
+    memset(payload, 'x', sizeof(payload) - 1U);
+    payload[sizeof(payload) - 1U] = '\0';
+    uint64_t first_id = 0;
+    for (size_t index = 0; index < GREENHOUSE_TELEMETRY_QUEUE_MAX_RECORDS; ++index) {
+        char message_id[37];
+        snprintf(message_id, sizeof(message_id), "550e8400-e29b-41d4-a716-%012x",
+                 (unsigned int)(0x1000U + index));
+        uint64_t record_id = 0;
+        assert(greenhouse_telemetry_journal_enqueue(journal, message_id,
+            "2026-12-11T00:00:00.000Z", payload, sizeof(payload) - 1U,
+            &record_id) == ESP_OK);
+        if (index == 0) first_id = record_id;
+    }
+
+    /* Force bank compaction while all 300 admitted records are still live. */
+    for (size_t iteration = 0; iteration < 1800; ++iteration) {
+        assert(greenhouse_telemetry_journal_transition(journal, first_id,
+            GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBLISH_STARTED, NULL) == ESP_OK);
+        assert(greenhouse_telemetry_journal_transition(journal, first_id,
+            GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBLISH_ACCEPTED, NULL) == ESP_OK);
+        assert(greenhouse_telemetry_journal_transition(journal, first_id,
+            GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBACK_RECEIVED, NULL) == ESP_OK);
+        assert(greenhouse_telemetry_journal_transition(journal, first_id,
+            GREENHOUSE_TELEMETRY_RECORD_EVENT_ACK_TIMEOUT, NULL) == ESP_OK);
+    }
+
+    free(journal);
+    journal = calloc(1, sizeof(*journal));
+    assert(journal != NULL);
+    init_journal(journal, flash);
+    greenhouse_telemetry_queue_stats_t stats;
+    assert(greenhouse_telemetry_journal_stats(journal, &stats) == ESP_OK);
+    assert(stats.pending_count == GREENHOUSE_TELEMETRY_QUEUE_MAX_RECORDS);
+    char restored[sizeof(payload)];
+    assert(greenhouse_telemetry_journal_read_payload(journal, first_id,
+        restored, sizeof(restored), NULL) == ESP_OK);
+    assert(memcmp(restored, payload, sizeof(payload)) == 0);
     free(journal);
     free(flash);
 }
@@ -698,6 +748,7 @@ int main(void)
     test_queue_limit_and_corrupt_partition_protection();
     test_v2_journal_fails_closed_without_modification();
     test_byte_capacity_reserves_terminal_ack();
+    test_four_hour_capacity_and_large_live_set_compaction();
     test_compaction_and_recovery_after_interrupted_bank_switch();
     puts("PASS: durable journal persistence, reboot, terminal outcomes, torn writes, capacity, and compaction recovery");
     return 0;
