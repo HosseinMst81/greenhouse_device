@@ -3,6 +3,7 @@
 #include "greenhouse_http.h"
 #include "greenhouse_mqtt.h"
 #include "greenhouse_telemetry.h"
+#include "greenhouse_sampling.h"
 #include "greenhouse_time.h"
 #include "greenhouse_wifi.h"
 #include "greenhouse_validation.h"
@@ -79,5 +80,11 @@ void app_main(void)
         return;
     }
 
-    ESP_LOGI(TAG, "Telemetry delivery is ready; waiting for a real sensor acquisition task to submit measurements");
+    const esp_err_t sampling_start_error = greenhouse_sampling_start();
+    if (sampling_start_error != ESP_OK) {
+        ESP_LOGE(TAG, "Periodic telemetry acquisition failed to start: %s (0x%x)",
+                 esp_err_to_name(sampling_start_error), (unsigned int)sampling_start_error);
+    }
+
+    ESP_LOGI(TAG, "Telemetry delivery service startup completed");
 }
