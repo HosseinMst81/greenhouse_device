@@ -219,29 +219,29 @@ application image; it did not write the telemetry partition.
 | Evidence | 15-second profile | 60-second profile | Combined |
 | --- | ---: | ---: | ---: |
 | Effective interval observed in firmware | 15 s | 60 s | Both exact |
-| Consecutive acquisition cycles | 19 | 24 | 43 |
-| Complete three-reading batches admitted to Flash | 19 | 24 | 43 |
-| MQTT publish attempts accepted by client | 7 | At least 43 (34 captured plus nine after monitor exit) | At least 50 |
-| Broker PUBACKs | 7 | At least 43 | At least 50 |
-| Backend packet receipts | 7 | 36 new receipts | 43 |
-| Accepted measurement rows | 21 | 108 new measurements | 129 |
-| Terminal `DONE` ACKs received | 6 | 37 (includes one delayed ACK from profile A) | 43 |
-| Journal records retired | 6 | 37 | 43 |
+| Consecutive acquisition cycles | 19 | 26 | 45 |
+| Complete three-reading batches admitted to Flash | 19 | 26 | 45 |
+| MQTT publish attempts accepted by client | 7 | At least 45 (34 captured plus 11 after monitor exit) | At least 52 |
+| Broker PUBACKs | 7 | At least 45 | At least 52 |
+| Backend packet receipts | 7 | 38 new receipts | 45 |
+| Accepted measurement rows | 21 | 114 new measurements | 135 |
+| Terminal `DONE` ACKs received | 6 | 39 (includes one delayed ACK from profile A) | 45 |
+| Journal records retired | 6 | 39 | 45 |
 
 The 15-second monitor captured 16 of the 19 cycles; three more completed while
 the board continued running between monitor sessions. The next boot recovered
 13 pending and 6 completed records from the telemetry journal, proving pending
 record recovery across the profile flash/reboot. The 60-second monitor captured
-15 cycles; nine more completed after that monitor exited. PostgreSQL confirms
-19 acquisition timestamps exactly 15 seconds apart and 24 exactly 60 seconds
-apart. The monitor captured 41 publish/PUBACK pairs; nine more successful
+15 cycles; 11 more completed after that monitor exited. PostgreSQL confirms
+19 acquisition timestamps exactly 15 seconds apart and 26 exactly 60 seconds
+apart. The monitor captured 41 publish/PUBACK pairs; 11 more successful
 post-monitor deliveries are confirmed by the final Backend receipt count. The
-at-least-50 publish/PUBACK total includes seven retries. The Backend committed
-43 unique packet receipts, each with exactly three accepted measurements.
+at-least-52 publish/PUBACK total includes seven retries. The Backend committed
+45 unique packet receipts, each with exactly three accepted measurements.
 Every receipt has terminal outcome `DONE`. Seven duplicate or delayed ACKs were
 observed and ignored by exact messageId correlation; they did not retire the
-wrong record. The final database snapshot at 2026-12-14 09:07:25 UTC contained
-43 receipts and 129 measurements; the Redis ACK consumer group had zero pending
+wrong record. The final database snapshot at 2026-12-14 09:09:30 UTC contained
+45 receipts and 135 measurements; the Redis ACK consumer group had zero pending
 entries, and EMQX showed the Device connected with zero in-flight, enqueued or
 dropped messages.
 
