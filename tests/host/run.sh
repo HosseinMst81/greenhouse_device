@@ -81,6 +81,8 @@ cc -std=c11 -Wall -Wextra -Werror \
 "$provider_binary_path"
 rm -f "$provider_binary_path"
 
+"$repo_root/tests/host/test_sampling_startup.sh"
+
 cc -std=c11 -Wall -Wextra -Werror \
     -I"$repo_root/tests/host/stubs" \
     -I"$repo_root/components/greenhouse_sampling/include" \
