@@ -2,6 +2,7 @@ idf_component_register(
     SRCS "main.c"
     INCLUDE_DIRS "."
     REQUIRES
+        esp_app_format
         greenhouse_http
         greenhouse_mqtt
         greenhouse_telemetry
