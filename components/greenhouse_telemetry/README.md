@@ -12,8 +12,10 @@ delivery task. Periodic acquisition is owned by the separate
 2. Start MQTT, then call `greenhouse_telemetry_start()` to create the ACK handoff
    queue and delivery task.
 3. Submit a batch with `greenhouse_telemetry_submit_batch(recorded_at, readings,
-   reading_count)`. The packet builder validates and serializes it, then the
-   journal commits the exact bytes before the call returns success.
+   reading_count, message_id_out, record_id_out)`. Optional output arguments
+   expose the generated message and journal identities only after the packet
+   commits. The packet builder validates and serializes it, then the journal
+   commits the exact bytes before the call returns success.
 4. On each delivery cycle, the task first reads trusted UTC and durably expires
    every overdue packet. This runs while Wi-Fi or MQTT is disconnected. It then
    checks MQTT, subscribes to the device ACK topic and requires a successful
@@ -34,9 +36,10 @@ simulated values:
 
 These helper values are not sensor measurements. The periodic development
 provider is separate and remains disabled unless
-`GREENHOUSE_TELEMETRY_ENABLE_SIMULATED_SENSORS` is explicitly enabled. Physical
-sensor providers must use the public submission path after returning and
-validating a complete batch.
+`GREENHOUSE_TELEMETRY_ENABLE_SIMULATED_SENSORS` is explicitly enabled. It emits
+bounded gradual values (21–23 °C, 88–92% humidity and 800–1200 ppm CO₂), not the
+fixed values in the isolated helper. Physical sensor providers must use the
+public submission path after returning and validating a complete batch.
 
 ## Packet and queue limits
 
@@ -102,7 +105,13 @@ Under **Greenhouse Telemetry Configuration** in `idf.py menuconfig`:
 | `GREENHOUSE_TELEMETRY_RETRY_MAX_MS` | 60000 ms | Retry backoff ceiling |
 | `GREENHOUSE_TELEMETRY_QUEUE_HIGH_WATER` | 240 records | Queue warning threshold |
 | `GREENHOUSE_TELEMETRY_SAMPLE_INTERVAL_SECONDS` | 60 seconds | Periodic acquisition interval; set to 15 for connected stress testing |
-| `GREENHOUSE_TELEMETRY_ENABLE_SIMULATED_SENSORS` | disabled | Explicitly enable deterministic simulated readings; keep disabled for production |
+| `GREENHOUSE_TELEMETRY_ENABLE_SIMULATED_SENSORS` | disabled | Select the synthetic development provider; production defaults to no provider |
+
+Use `scripts/configure-telemetry-profile.sh 15` or `... 60` from the repository
+root to preserve the current local Device configuration, enable synthetic
+readings and build the chosen profile. No source changes are required between
+profiles. The `GREENHOUSE_SENSOR_PROVIDER_PHYSICAL` choice is reserved; no
+physical sensor driver is implemented.
 
 See [`docs/telemetry-delivery-reliability.md`](../../docs/telemetry-delivery-reliability.md)
 for journal recovery, delivery guarantees and known limits.
