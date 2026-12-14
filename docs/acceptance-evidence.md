@@ -24,7 +24,7 @@ it does not imply production sensor or fault-campaign acceptance.
 | 6. Credentials and TLS | PASS (physical run) | Existing Device identity and credential were reused. Both profiles logged TLS with certificate verification, connected to the broker, and reached the local Backend `/livez` endpoint with HTTP 200. Credentials remain local and ignored. |
 | 7. Host protocol and journal tests | PASS | `tests/host/run.sh` passes runtime SNTP, expiration ordering, durable journal/recovery/capacity/compaction, sampling schedule, complete sensor batch, synthetic provider and automatic-startup checks. |
 | 7. ESP-IDF build and profile selection | PASS | ESP-IDF 6.1.1 builds the current default configuration and both synthetic profiles. The 15-second and 60-second generated `sdkconfig` files, generated `sdkconfig.h` values and linked ELF interval markers were each checked. Both profile binaries fit the 1.5 MiB factory partition with 36% free. |
-| 8. Physical acceptance | PASS (requested pipeline) | ESP32-D0WD-V3 v3.1 / 4 MiB Flash: 19 samples at 15 seconds and 26 at 60 seconds; 45 batches durably admitted; at least 52 MQTT publishes/PUBACKs (41 captured in monitor logs plus 11 post-monitor Backend deliveries); 45 Backend receipts, 135 accepted measurements, 45 `DONE` terminal ACKs and 45 journal retirements. Redis ACK consumer pending count is zero. The device remains connected with zero in-flight/enqueued/dropped broker messages and no post-fix disconnects. Power-cut, brownout and physical sensor tests remain outside this synthetic pipeline result. |
+| 8. Physical acceptance | PASS (requested pipeline; 09:12:18 UTC snapshot) | ESP32-D0WD-V3 v3.1 / 4 MiB Flash: 19 samples at 15 seconds and 28 at 60 seconds; 47 batches durably admitted; at least 54 MQTT publishes/PUBACKs (41 captured in monitor logs plus 13 post-monitor Backend deliveries); 47 Backend receipts, 141 accepted measurements, 47 `DONE` terminal ACKs and 47 journal retirements. Redis ACK consumer pending count is zero. The device remains connected with zero in-flight/enqueued/dropped broker messages and no post-fix disconnects. Power-cut, brownout and physical sensor tests remain outside this synthetic pipeline result. |
 | 9. Documentation | PASS (software workflow) | Root README, component guide, commissioning guide, hardware bring-up, storage/delivery architecture, acceptance matrix and physical acceptance runbook document provider selection, profile commands, journal behavior and the hardware evidence still required. Actual wiring and GPIO tables remain unavailable until the carrier board and sensors are identified. |
 | 10. PR and Issue review | PENDING | PR #3 is the existing feature branch review target. Update it and Issue #4 with the final commit and evidence. No merge is authorized or performed. |
 
@@ -38,7 +38,7 @@ it does not imply production sensor or fault-campaign acceptance.
 | Persistent queue implementation | PASS in host tests and physical reboot recovery; brownout/power-cut durability remains untested |
 | Hardware identity | PASS for ESP32-D0WD-V3 v3.1 and 4 MiB Flash |
 | Sensor hardware integrated | BLOCKED |
-| Automatic synthetic telemetry on physical ESP32 | PASS (19 x 15-second; 26 x 60-second cycles) |
+| Automatic synthetic telemetry on physical ESP32 | PASS (19 x 15-second; 28 x 60-second cycles) |
 | Physical fault/power-loss campaign | NOT TESTED |
 | Physical sensor integration | BLOCKED (no verified sensor models or wiring) |
 | Ready for controlled Prototype deployment | NO |
