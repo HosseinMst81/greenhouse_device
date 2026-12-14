@@ -130,7 +130,15 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base,
         s_connected = false;
         xEventGroupClearBits(s_events, MQTT_CONNECTED_BIT);
         xEventGroupSetBits(s_events, MQTT_DISCONNECTED_BIT);
-        ESP_LOGW(TAG, "Broker disconnected; bounded reconnect policy is available to the caller");
+        if (event->error_handle != NULL) {
+            ESP_LOGW(TAG, "Broker disconnected: error_type=%d esp_err=0x%x tls_err=0x%x socket_errno=%d",
+                     event->error_handle->error_type,
+                     (unsigned int)event->error_handle->esp_tls_last_esp_err,
+                     event->error_handle->esp_tls_stack_err,
+                     event->error_handle->esp_transport_sock_errno);
+        } else {
+            ESP_LOGW(TAG, "Broker disconnected without a transport error detail; bounded reconnect policy is available to the caller");
+        }
         notify_application(GREENHOUSE_MQTT_EVENT_DISCONNECTED, NULL, NULL, 0);
         break;
     case MQTT_EVENT_PUBLISHED:
@@ -390,6 +398,8 @@ esp_err_t greenhouse_mqtt_subscribe(const char *topic, int qos, uint32_t timeout
         ESP_LOGE(TAG, "MQTT subscribe request failed for %s", topic);
         return ESP_FAIL;
     }
+    ESP_LOGI(TAG, "MQTT subscribe attempt: topic=%s qos=%d message_id=%d",
+             topic, qos, message_id);
     const EventBits_t bits = xEventGroupWaitBits(s_events, MQTT_SUBSCRIBED_BIT,
                                                   pdTRUE, pdFALSE,
                                                   pdMS_TO_TICKS(timeout_ms));
@@ -420,6 +430,8 @@ esp_err_t greenhouse_mqtt_publish(const char *topic, const char *payload,
     }
     xEventGroupClearBits(s_events, MQTT_PUBLISHED_BIT);
     s_last_puback_id = -1;
+    ESP_LOGI(TAG, "MQTT publish attempt: topic=%s qos=%d bytes=%u",
+             topic, qos, (unsigned int)payload_length);
     const int id = esp_mqtt_client_publish(s_client, topic, payload,
                                             (int)payload_length, qos, 0);
     if (id < 0) {
@@ -427,7 +439,7 @@ esp_err_t greenhouse_mqtt_publish(const char *topic, const char *payload,
         return ESP_FAIL;
     }
     *message_id = id;
-    ESP_LOGI(TAG, "MQTT publish queued: topic=%s, qos=%d, bytes=%u, message_id=%d",
+    ESP_LOGI(TAG, "MQTT publish accepted by client: topic=%s qos=%d bytes=%u message_id=%d",
              topic, qos, (unsigned int)payload_length, id);
     return ESP_OK;
 }
