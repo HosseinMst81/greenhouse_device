@@ -189,23 +189,31 @@ intact and are never overwritten.
 The `greenhouse_sampling` component owns a dedicated FreeRTOS acquisition task.
 Its interval is `CONFIG_GREENHOUSE_TELEMETRY_SAMPLE_INTERVAL_SECONDS` (60 seconds
 by default; 15 seconds is the minimum supported development setting). It uses
-`vTaskDelayUntil()` against a monotonic tick anchor. If acquisition or another
-delay consumes a full interval, the task re-anchors at the current tick and waits
-one full interval; it never emits catch-up samples. The task does not inspect
-MQTT connectivity and ends each cycle after the durable submission API returns.
+`vTaskDelayUntil()` against a monotonic tick anchor. It waits one full configured
+interval before the first acquisition. If acquisition or another delay consumes
+a full interval, the task re-anchors at the current tick and waits one full
+interval; it never emits catch-up samples. The task does not inspect MQTT
+connectivity and ends each cycle after the durable submission API returns.
 
 The provider interface returns one batch with explicit per-reading states:
 valid, unavailable, invalid, or stale. The sampler accepts exactly one finite,
 valid reading for each of `temp_ambient_1`, `humidity_ambient_1`, and `co2_level`.
 Any missing, duplicate, stale, invalid, non-finite, or unavailable reading
-rejects the whole cycle. The sample's trusted UTC timestamp is captured before
-provider acquisition. If trusted UTC is unavailable, the cycle is skipped.
+rejects the whole cycle. The sample's trusted UTC timestamp is captured after
+provider acquisition, and trusted time is checked again before serialization.
+If trusted UTC is unavailable, the cycle is skipped.
 
 No physical sensor driver or board pin assignment exists in this repository.
-`CONFIG_GREENHOUSE_TELEMETRY_ENABLE_SIMULATED_SENSORS` is disabled by default.
-When explicitly enabled, the provider emits fixed deterministic values and logs
-`DETERMINISTIC_SIMULATION`; these values are never physical sensor evidence.
-There is currently no physical provider implementation.
+The Kconfig provider choice defaults to `GREENHOUSE_SENSOR_PROVIDER_NONE`.
+`CONFIG_GREENHOUSE_TELEMETRY_ENABLE_SIMULATED_SENSORS` explicitly selects the
+development-only synthetic provider. It produces complete three-reading batches
+with bounded gradual variation (temperature 21–23 °C, humidity 88–92%, CO₂
+800–1200 ppm) and logs `SYNTHETIC_DEVELOPMENT`; these values are never physical
+sensor evidence. The physical provider choice is reserved but has no driver
+implementation yet. `scripts/configure-telemetry-profile.sh 15` and `... 60`
+create local ignored profile configs, preserve the current provisioned Device
+configuration, explicitly enable synthetic readings and build the selected
+interval without source edits.
 
 The 4 MiB partition table gives the journal 2,555,904 bytes total and two
 1,277,952-byte banks. The journal's in-memory record structure is 200 bytes, so
@@ -346,19 +354,39 @@ this repository alone cannot prove exactly-once behavior.
 ## Public submission path
 
 After `greenhouse_telemetry_start()` succeeds, application code can call
-`greenhouse_telemetry_submit_batch(recorded_at, readings, reading_count)`. It
+`greenhouse_telemetry_submit_batch(recorded_at, readings, reading_count,
+message_id_out, record_id_out)`. Optional output arguments expose the generated
+identity only after the Flash journal commit succeeds. The function
 generates a new UUIDv4, validates 1–32 unique metric identifiers and finite
 values, builds the strict version-2 packet, and returns success only after the
 queue commit succeeds.
 The caller should treat queue-full and storage errors as failed submissions and
 must not report the sample as durably accepted.
 
-The `greenhouse_telemetry_send_test_batch()` helper creates three simulated
-readings for an explicitly isolated test. Periodic simulated sampling is also
+The `greenhouse_telemetry_send_test_batch()` helper remains an isolated manual
+demo and is not used by the automatic sampler. Periodic synthetic sampling is
 available only when `CONFIG_GREENHOUSE_TELEMETRY_ENABLE_SIMULATED_SENSORS` is
-explicitly enabled. Normal configuration keeps it disabled. There is no physical
-sensor acquisition driver, calibration path, or GPIO/I²C/SPI assignment in this
-repository yet.
+explicitly enabled in a development profile. Normal production configuration
+keeps the no-provider choice. There is no physical sensor acquisition driver,
+calibration path, or GPIO/I²C/SPI assignment in this repository yet.
+
+The sampler starts automatically during normal firmware startup after the
+telemetry delivery service is initialized. It waits one complete configured
+interval before its first acquisition and uses monotonic no-catch-up scheduling.
+`CONFIG_GREENHOUSE_TELEMETRY_SAMPLE_INTERVAL_SECONDS` defaults to 60 seconds;
+`scripts/configure-telemetry-profile.sh 15` and `... 60` create local synthetic
+development profiles without source edits. Both profiles preserve the existing
+Device credentials and keep commissioning validation disabled.
+
+The one-time commissioning validation publish is intended only for a
+validation-only credential during initial provisioning. An already active
+operational Device credential is authorized for `/telemetry` publish and `/ack`
+subscribe, but not `/validation` publish. Therefore
+`CONFIG_GREENHOUSE_MQTT_RUN_COMMISSIONING_VALIDATION` defaults to disabled and
+must be enabled only for the validation-only commissioning flow. Running that
+exchange with an active credential causes the Backend authorizer to deny it;
+EMQX deployments configured to disconnect on authorization denial close the
+Device session.
 
 ## Host verification
 
