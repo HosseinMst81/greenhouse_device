@@ -39,11 +39,14 @@ Run `idf.py menuconfig` and configure:
 | Greenhouse MQTT | TLS with certificate verification | Enabled by default; keep enabled for normal deployments. |
 | Greenhouse MQTT | Keepalive / connect timeout | Defaults are 60 seconds / 20 seconds. |
 | Greenhouse MQTT | Reconnect attempts and delay | Defaults are 5 attempts, 1 second base and 16 second maximum. |
+| Greenhouse MQTT | Run commissioning validation | Disabled by default; enable only while installing a validation-only credential. Already active operational Device credentials must skip this exchange. |
 | Greenhouse Time | SNTP server / timeout | Defaults are `pool.ntp.org` / 30 seconds. |
 | Greenhouse HTTP | Backend base URL | Used only for `GET /livez`; default is a development-network URL. |
 | Greenhouse Telemetry | ACK timeout | Default 60 seconds. |
 | Greenhouse Telemetry | Retry base / maximum | Defaults are 5 / 60 seconds. |
-| Greenhouse Telemetry | Queue high-water threshold | Default 48 records. |
+| Greenhouse Telemetry | Queue high-water threshold | Default 240 records (300-record slot capacity). |
+| Greenhouse Telemetry | Sampling interval | Default 60 seconds; set to 15 seconds for connected stress testing. |
+| Greenhouse Telemetry | Environmental sensor provider | Safe default is no provider; synthetic is development-only; physical is reserved until a verified driver exists. |
 
 The Device ID and API key are intentionally blank in `sdkconfig.defaults`.
 Local `sdkconfig` is Git-ignored. Never commit or share it, config dumps, or
@@ -70,27 +73,31 @@ matching to accommodate a certificate that lacks the required SAN.
 3. Initialize and start Wi-Fi, scan, connect, and wait up to 30 seconds for an
    IP address. Wi-Fi unavailability is logged; persisted telemetry remains on
    flash.
-4. Attempt SNTP synchronization. The firmware can deliver previously queued
-   packets without a fresh time sync, but it does not create a new telemetry
-   packet until a sensor task submits a sample.
+4. Attempt SNTP synchronization. New samples and queued packet delivery require
+   trusted UTC; if synchronization fails, the background retry task continues
+   and sampling cycles are skipped until trusted time becomes available.
 5. When both Wi-Fi and time are available, issue HTTP `GET /livez` as a
    diagnostic. A failed health check is logged and does not itself stop MQTT.
 6. Initialize and start MQTT 3.1.1. TLS and certificate verification are on by
    default. The Device uses a persistent MQTT session (`cleanSession=false`);
    automatic client reconnect is disabled because the application controls
    bounded retries.
-7. If MQTT is connected and UTC time is valid, publish the version-1 commissioning
-   `connectivity_check` validation message to
-   `devices/{deviceId}/validation` at QoS 1. Wait for PUBACK, then for the
-   expected Backend validation-session disconnect, then reconnect with the
-   same Device identity.
+7. Only when `CONFIG_GREENHOUSE_MQTT_RUN_COMMISSIONING_VALIDATION` is enabled,
+   and MQTT plus trusted UTC are available, publish the version-1 commissioning
+   `connectivity_check` message to `devices/{deviceId}/validation` at QoS 1.
+   This option is for a validation-only credential during initial installation.
+   The Backend correctly denies that topic to an already active operational
+   credential; normal development profiles therefore leave this option disabled.
+   When enabled, wait for PUBACK and the expected Backend validation-session
+   disconnect, then reconnect with the same Device identity.
 8. Start the durable telemetry delivery task. It reconnects when necessary,
    subscribes to `devices/{deviceId}/ack` at QoS 1, and requires a successful
    SUBACK before publishing telemetry.
-9. Leave the queue idle until a real sensor acquisition task calls
-   `greenhouse_telemetry_submit_batch()`. The simulated
-   `greenhouse_telemetry_send_test_batch()` helper is available for an explicitly
-   isolated test environment and is not invoked during normal startup.
+9. Start periodic acquisition only when a sensor provider is configured. The
+   production default selects no provider. The development profile explicitly
+   selects the synthetic provider, whose bounded gradual values are labelled in
+   logs and are not physical sensor evidence. The physical provider choice is
+   reserved and currently has no implementation.
 
 The MQTT component owns transport lifecycle and QoS acknowledgements. The
 validation component owns the commissioning message and expected session
@@ -136,14 +143,29 @@ also commits `EXPIRED` when the persisted sample-based 24-hour deadline passes.
 
 ## Build and flash
 
-With ESP-IDF 6.1.1 activated:
+With ESP-IDF 6.1.1 activated, select either development profile without changing
+source code. The helper copies the existing local `sdkconfig` (preserving the
+current provisioned Device identity, key and Wi-Fi configuration) into a
+profile-specific ignored config, explicitly enables synthetic measurements,
+sets the interval, reconfigures and builds. The generated profile configs must
+never be committed or shared.
 
 ```bash
-idf.py menuconfig
-idf.py build
+scripts/configure-telemetry-profile.sh 15
+grep -E '^CONFIG_GREENHOUSE_TELEMETRY_(ENABLE_SIMULATED_SENSORS|SAMPLE_INTERVAL_SECONDS)=' sdkconfig.dev-15s
+idf.py -B build-dev-15s -p /dev/cu.usbserial-XXXX flash monitor
+
+scripts/configure-telemetry-profile.sh 60
+grep -E '^CONFIG_GREENHOUSE_TELEMETRY_(ENABLE_SIMULATED_SENSORS|SAMPLE_INTERVAL_SECONDS)=' sdkconfig.dev-60s
+idf.py -B build-dev-60s -p /dev/cu.usbserial-XXXX flash monitor
+
 tests/host/run.sh
-idf.py -p /dev/cu.usbserial-XXXX flash monitor
 ```
+
+Each profile build verifies the generated `sdkconfig`, the build's
+`config/sdkconfig.h`, and an interval marker embedded in the actual ELF. The
+firmware also logs its effective interval at startup. The normal production
+`sdkconfig.defaults` remains 60 seconds with no sensor provider selected.
 
 Replace the serial port with the one reported by the host. The custom 4 MiB
 partition layout is in `partitions.csv`; it includes a dedicated 2.4375 MiB

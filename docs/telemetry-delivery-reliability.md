@@ -175,14 +175,80 @@ admission reserves one small terminal state event for every pending record. This
 ensures that `DONE`, `DROP`, or `EXPIRED` can be durably committed after admission.
 
 The queue is bounded by both storage bytes and
-`GREENHOUSE_TELEMETRY_QUEUE_MAX_RECORDS` (64 slots). The maximum serialized
+`GREENHOUSE_TELEMETRY_QUEUE_MAX_RECORDS` (300 slots). The maximum serialized
 telemetry packet is 16 KiB. A three-reading example packet is 237 bytes. Each
 pending packet reserves its record event and one small terminal state event; DROP
 reason strings are bounded by the existing reason field. Terminal records are
 removed from the live index during compaction. The configured high-water
-warning defaults to 48 records. If byte or slot capacity is exhausted, enqueue
-returns `ESP_ERR_NO_MEM`; existing pending records remain intact and are never
-overwritten.
+warning defaults to 240 records (80% of the slot limit). If byte or slot capacity
+is exhausted, enqueue returns `ESP_ERR_NO_MEM`; existing pending records remain
+intact and are never overwritten.
+
+### Periodic acquisition and offline capacity
+
+The `greenhouse_sampling` component owns a dedicated FreeRTOS acquisition task.
+Its interval is `CONFIG_GREENHOUSE_TELEMETRY_SAMPLE_INTERVAL_SECONDS` (60 seconds
+by default; 15 seconds is the minimum supported development setting). It uses
+`vTaskDelayUntil()` against a monotonic tick anchor. It waits one full configured
+interval before the first acquisition. If acquisition or another delay consumes
+a full interval, the task re-anchors at the current tick and waits one full
+interval; it never emits catch-up samples. The task does not inspect MQTT
+connectivity and ends each cycle after the durable submission API returns.
+
+The provider interface returns one batch with explicit per-reading states:
+valid, unavailable, invalid, or stale. The sampler accepts exactly one finite,
+valid reading for each of `temp_ambient_1`, `humidity_ambient_1`, and `co2_level`.
+Any missing, duplicate, stale, invalid, non-finite, or unavailable reading
+rejects the whole cycle. The sample's trusted UTC timestamp is captured after
+provider acquisition, and trusted time is checked again before serialization.
+If trusted UTC is unavailable, the cycle is skipped.
+
+No physical sensor driver or board pin assignment exists in this repository.
+The Kconfig provider choice defaults to `GREENHOUSE_SENSOR_PROVIDER_NONE`.
+`CONFIG_GREENHOUSE_TELEMETRY_ENABLE_SIMULATED_SENSORS` explicitly selects the
+development-only synthetic provider. It produces complete three-reading batches
+with bounded gradual variation (temperature 21–23 °C, humidity 88–92%, CO₂
+800–1200 ppm) and logs `SYNTHETIC_DEVELOPMENT`; these values are never physical
+sensor evidence. The physical provider choice is reserved but has no driver
+implementation yet. `scripts/configure-telemetry-profile.sh 15` and `... 60`
+create local ignored profile configs, preserve the current provisioned Device
+configuration, explicitly enable synthetic readings and build the selected
+interval without source edits.
+
+The 4 MiB partition table gives the journal 2,555,904 bytes total and two
+1,277,952-byte banks. The journal's in-memory record structure is 200 bytes, so
+the 300-entry live index occupies 60,000 bytes. For the existing 237-byte
+three-reading packet:
+
+- Four hours at 60 seconds requires 240 records.
+- A 25% capacity margin requires 300 records; the configured slot limit is 300.
+- A record event occupies 496 bytes (32-byte event header, 448-byte aligned
+  metadata-plus-packet payload, and 16-byte commit marker).
+- A state event occupies 176 bytes (32-byte header, 128-byte aligned state,
+  and 16-byte commit marker).
+- The compaction admission calculation reserves one record snapshot and one
+  terminal state event per live record: 672 bytes per sample, or 201,600 bytes
+  for 300 samples. This is 15.8% of one bank.
+- The 300 slots represent five hours at 60 seconds, providing one hour beyond
+  the four-hour target. The high-water warning begins at 240 samples.
+- At 15 seconds, 300 slots represent 75 minutes. Four hours at that interval
+  would require 960 records and is not supported by the configured slot limit.
+
+The byte budget remains authoritative for larger packets: at the 16 KiB packet
+maximum, terminal-capacity reservation limits admission to 75 live records even
+though 300 index slots exist. The exact accepted count depends on
+packet length. Queue-full admission fails without overwriting pending records.
+
+The linked ESP32 image reports a 60,104-byte `s_journal` object, including its
+60,000-byte record index. Startup's temporary record-list allocation is another
+60,000 bytes and is released after recovery diagnostics. Compaction allocates a
+16,385-byte packet buffer, a 1,200-byte diagnostic-offset array, and a per-record
+snapshot buffer (434 bytes for the three-reading packet). The sampler task is
+created with a 4 KiB stack. The complete firmware currently uses 107,759 bytes
+of static DRAM out of 180,736, leaving 72,977 bytes for runtime heap and stacks
+before dynamic allocations. Startup and compaction have temporary allocations
+as listed above; minimum free heap and stack high-water marks still require
+measurement on the target board.
 
 For a successful three-reading delivery, the journal currently writes about
 1,200 logical bytes per packet before compaction: one 496-byte record event and
@@ -190,12 +256,40 @@ four 176-byte state events (`PUBLISHING`, publish accepted, PUBACK, terminal
 `DONE` or `DROP`). Retries
 add state events; DROP does not retain its raw ACK envelope. The physical
 erase/write amplification depends on Wear Levelling and the
-actual retry/compaction pattern. No periodic sample interval is configured, so
-a daily write rate or Flash lifetime cannot be stated honestly. For an interval
-of `T` seconds, the baseline logical journal traffic is approximately
-`1,200 × 86,400 / T` bytes per day, before retries and compaction. Measure erase
-distribution and queue growth on the actual module before setting a product
-sampling interval.
+actual retry/compaction pattern. Logical writes are approximately 1.728 MB/day
+at 60-second sampling and 6.912 MB/day at 15-second sampling, before retries and
+compaction. A retry adds two to four 176-byte state events (352–704 logical
+bytes), depending on whether the failure occurs before PUBACK or while waiting
+for the Backend terminal ACK. During a complete network outage, only the 496-byte
+record event is written per accepted sample; the terminal event is reserved in capacity
+calculations, not written in advance. Each retry adds state events; compaction
+rewrites one snapshot per live record. Wear Levelling distributes physical
+erases, but actual erase amplification and flash lifetime require device
+measurements and cannot be inferred from logical bytes alone.
+
+While the ESP32 remains powered, acquisition continues on its monotonic schedule
+during Wi-Fi, Broker, or Backend outages. Each valid complete batch is accepted
+only after its immutable packet is committed to Flash. Existing pending records
+are not overwritten. When delivery recovers, the existing single-inflight worker
+resumes the oldest record using the same persisted bytes and message ID.
+
+During an actual power outage, the board cannot acquire measurements. Previously
+committed records survive reboot; incomplete journal tails are ignored and
+in-flight delivery states recover as retry-pending. Sampling can resume only
+after startup and trusted UTC synchronization. No backup-power capability is
+assumed.
+
+The delivery worker remains single-inflight. During backlog drain, each newly
+accepted sample adds one pending record and each committed `DONE`, `DROP`, or
+`EXPIRED` removes one from the pending count. At the 60-second profile, the
+successful terminal throughput must average faster than one record per minute
+for the backlog to shrink; at 15 seconds it must average faster than one record
+per 15 seconds. If Backend ACKs remain unavailable, the backlog cannot drain.
+The 60-second terminal ACK timeout and bounded retry delays mean an individual
+record can occupy the in-flight slot for a long time. Median/worst-case publish
+latency, 240-record drain time, queue growth during concurrent sampling, and
+recovery under delayed/lost/duplicate/mismatched ACKs require a live broker and
+Backend test; no such test environment was available for this implementation.
 
 ## Delivery lifecycle
 
@@ -260,18 +354,39 @@ this repository alone cannot prove exactly-once behavior.
 ## Public submission path
 
 After `greenhouse_telemetry_start()` succeeds, application code can call
-`greenhouse_telemetry_submit_batch(recorded_at, readings, reading_count)`. It
+`greenhouse_telemetry_submit_batch(recorded_at, readings, reading_count,
+message_id_out, record_id_out)`. Optional output arguments expose the generated
+identity only after the Flash journal commit succeeds. The function
 generates a new UUIDv4, validates 1–32 unique metric identifiers and finite
 values, builds the strict version-2 packet, and returns success only after the
 queue commit succeeds.
 The caller should treat queue-full and storage errors as failed submissions and
 must not report the sample as durably accepted.
 
-The `greenhouse_telemetry_send_test_batch()` helper creates three simulated
-readings for an explicitly isolated test. Normal startup does not call it, so
-the device does not publish fabricated measurements. There is no physical
-sensor acquisition driver, periodic sampling scheduler, calibration path, or
-GPIO/I²C/SPI assignment in this repository yet.
+The `greenhouse_telemetry_send_test_batch()` helper remains an isolated manual
+demo and is not used by the automatic sampler. Periodic synthetic sampling is
+available only when `CONFIG_GREENHOUSE_TELEMETRY_ENABLE_SIMULATED_SENSORS` is
+explicitly enabled in a development profile. Normal production configuration
+keeps the no-provider choice. There is no physical sensor acquisition driver,
+calibration path, or GPIO/I²C/SPI assignment in this repository yet.
+
+The sampler starts automatically during normal firmware startup after the
+telemetry delivery service is initialized. It waits one complete configured
+interval before its first acquisition and uses monotonic no-catch-up scheduling.
+`CONFIG_GREENHOUSE_TELEMETRY_SAMPLE_INTERVAL_SECONDS` defaults to 60 seconds;
+`scripts/configure-telemetry-profile.sh 15` and `... 60` create local synthetic
+development profiles without source edits. Both profiles preserve the existing
+Device credentials and keep commissioning validation disabled.
+
+The one-time commissioning validation publish is intended only for a
+validation-only credential during initial provisioning. An already active
+operational Device credential is authorized for `/telemetry` publish and `/ack`
+subscribe, but not `/validation` publish. Therefore
+`CONFIG_GREENHOUSE_MQTT_RUN_COMMISSIONING_VALIDATION` defaults to disabled and
+must be enabled only for the validation-only commissioning flow. Running that
+exchange with an active credential causes the Backend authorizer to deny it;
+EMQX deployments configured to disconnect on authorization denial close the
+Device session.
 
 ## Host verification
 

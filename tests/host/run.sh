@@ -5,6 +5,9 @@ repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 cjson_dir="$repo_root/managed_components/espressif__cjson/cJSON"
 binary_path="${TMPDIR:-/tmp}/greenhouse_protocol_tests"
 journal_binary_path="${TMPDIR:-/tmp}/greenhouse_journal_tests"
+sampling_binary_path="${TMPDIR:-/tmp}/greenhouse_sampling_schedule_tests"
+sensor_binary_path="${TMPDIR:-/tmp}/greenhouse_sensor_batch_tests"
+provider_binary_path="${TMPDIR:-/tmp}/greenhouse_sensor_provider_tests"
 
 if [ ! -f "$cjson_dir/cJSON.c" ]; then
     echo "Run an ESP-IDF configure/build first to resolve the espressif/cjson component." >&2
@@ -46,3 +49,46 @@ cc -std=c11 -Wall -Wextra -Werror \
 
 "$journal_binary_path"
 rm -f "$journal_binary_path"
+
+cc -std=c11 -Wall -Wextra -Werror \
+    -I"$repo_root/components/greenhouse_sampling/include" \
+    "$repo_root/tests/host/test_sampling_schedule.c" \
+    "$repo_root/components/greenhouse_sampling/greenhouse_sampling_schedule.c" \
+    -o "$sampling_binary_path"
+
+"$sampling_binary_path"
+rm -f "$sampling_binary_path"
+
+cc -std=c11 -Wall -Wextra -Werror \
+    -I"$repo_root/tests/host/stubs" \
+    -I"$repo_root/components/greenhouse_sampling/include" \
+    "$repo_root/tests/host/test_sensor_batch.c" \
+    "$repo_root/components/greenhouse_sampling/greenhouse_sensor_batch.c" \
+    -lm -o "$sensor_binary_path"
+
+"$sensor_binary_path"
+rm -f "$sensor_binary_path"
+
+cc -std=c11 -Wall -Wextra -Werror \
+    -I"$repo_root/tests/host/stubs" \
+    -I"$repo_root/components/greenhouse_sampling/include" \
+    "$repo_root/tests/host/test_sensor_provider.c" \
+    "$repo_root/components/greenhouse_sampling/greenhouse_sensor_provider_simulated.c" \
+    "$repo_root/components/greenhouse_sampling/greenhouse_sensor_batch.c" \
+    -DCONFIG_GREENHOUSE_TELEMETRY_ENABLE_SIMULATED_SENSORS=1 \
+    -lm -o "$provider_binary_path"
+
+"$provider_binary_path"
+rm -f "$provider_binary_path"
+
+"$repo_root/tests/host/test_sampling_startup.sh"
+
+cc -std=c11 -Wall -Wextra -Werror \
+    -I"$repo_root/tests/host/stubs" \
+    -I"$repo_root/components/greenhouse_sampling/include" \
+    "$repo_root/tests/host/test_sensor_provider.c" \
+    "$repo_root/components/greenhouse_sampling/greenhouse_sensor_provider_simulated.c" \
+    -o "$provider_binary_path"
+
+"$provider_binary_path"
+rm -f "$provider_binary_path"

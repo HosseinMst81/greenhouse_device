@@ -1,8 +1,8 @@
 # Physical ESP32 acceptance runbook
 
 This runbook is the repeatable test procedure for a provisioned device and the
-Backend `integration` environment. It records the current baseline and leaves
-hardware-only results unmarked until someone runs the corresponding test.
+Backend `integration` environment. The 2026-12-14 synthetic telemetry run is
+recorded at the end; power-loss and physical sensor tests remain open.
 
 ## Verified bench baseline
 
@@ -11,7 +11,7 @@ hardware-only results unmarked until someone runs the corresponding test.
 | ESP32 silicon | ESP32-D0WD-V3, revision v3.1 |
 | Crystal | 40 MHz |
 | Flash | 4 MiB detected by `esptool flash-id` |
-| Serial adapter path | `/dev/cu.usbserial-10` at the time of probe |
+| Serial adapter path | `/dev/cu.usbserial-210` (re-discover before use) |
 | ESP-IDF | 6.1.1 |
 | Firmware image | `build/greenhouse_device.bin`, build commit recorded with each test |
 | Carrier-board model/revision | Unknown; confirm from the physical board label/schematic |
@@ -29,14 +29,16 @@ From the firmware repository root:
 source "$HOME/.espressif/tools/activate_idf_v6.1.1.sh"
 idf.py --version
 tests/host/run.sh
-idf.py fullclean build
-idf.py size
+scripts/configure-telemetry-profile.sh 15
+scripts/configure-telemetry-profile.sh 60
+idf.py -B build-dev-15s size
+idf.py -B build-dev-60s size
 git diff --check
 ```
 
-Expected results: ESP-IDF reports 6.1.1, both host test executables print PASS,
-the ESP32 build completes, the application fits the 1.5 MiB factory partition,
-and `git diff --check` reports no whitespace errors.
+Expected results: ESP-IDF reports 6.1.1, all host suites print PASS, both
+development-profile ESP32 builds complete, the application fits the 1.5 MiB
+factory partition, and each ELF contains its selected interval marker.
 
 ## 2. Confirm the board before flashing
 
@@ -72,9 +74,23 @@ partition image and resolve the migration before proceeding.
 
 ## 4. Flash and commission
 
+Build and flash one profile at a time. The helper preserves the existing local
+Device credentials in the profile-specific ignored `sdkconfig.dev-*` file:
+
 ```bash
-idf.py -p /dev/cu.usbserial-XXXX flash monitor
+scripts/configure-telemetry-profile.sh 15
+idf.py -B build-dev-15s -p /dev/cu.usbserial-210 flash monitor
+# After collecting 10 consecutive 15-second cycles and closing the monitor:
+scripts/configure-telemetry-profile.sh 60
+idf.py -B build-dev-60s -p /dev/cu.usbserial-210 flash monitor
 ```
+
+The profile helper explicitly disables the one-time commissioning validation
+exchange because these tests reuse the already commissioned Device's active
+operational credential. Enable `CONFIG_GREENHOUSE_MQTT_RUN_COMMISSIONING_VALIDATION`
+only when installing a validation-only credential from the provisioning flow;
+the Backend correctly rejects validation-topic publishes made with an active
+operational credential.
 
 Confirm these milestones in the serial output:
 
@@ -82,15 +98,22 @@ Confirm these milestones in the serial output:
 2. Wi-Fi obtains an IP address.
 3. SNTP reports UTC synchronization.
 4. MQTT establishes a TLS session with the provisioned Device identity.
-5. The commissioning validation exchange completes, if enabled for this
-   Backend environment.
+5. Commissioning validation runs only when
+   `CONFIG_GREENHOUSE_MQTT_RUN_COMMISSIONING_VALIDATION` is enabled for a
+   validation-only credential. For the already-active operational Device used
+   in this test, the firmware logs that validation is skipped.
 6. The telemetry task subscribes to `devices/{deviceId}/ack` at QoS 1 and logs
    `Backend ACK subscription is active after successful SUBACK`.
-7. The queue remains idle until real sensor acquisition submits a sample.
+7. The firmware logs `SYNTHETIC_DEVELOPMENT`, the effective interval, and the
+   compiled interval marker. The first acquisition must occur after one full
+   interval. Each sample log must show all three metric values and
+   `validation=PASS`, followed by a Flash-persisted record ID and message ID.
 
-No normal-startup path publishes the simulated demo values. When a real sensor
-task is available, it must call `greenhouse_telemetry_submit_batch()` with a
-valid UTC timestamp and 1–32 actual readings.
+The production configuration keeps the no-provider selection. These development
+tests use synthetic measurements only; they do not claim physical sensor
+acquisition. A future physical provider must supply the complete required metric
+set and report unavailable, invalid and stale readings explicitly. Only complete
+valid batches are submitted through `greenhouse_telemetry_submit_batch()`.
 
 ## 5. Verify Backend persistence and terminal ACK
 
@@ -137,6 +160,8 @@ each case and record serial logs plus Backend receipt/measurement evidence.
 | --- | --- | --- |
 | SNTP unavailable at startup | Block DNS or outbound UDP/123 during startup, then restore it | Background retries follow the bounded 5-second-to-5-minute backoff; trusted UTC becomes available without reboot |
 | Wi-Fi loss | Disconnect the access point while samples are submitted | New records remain committed; no existing pending record is overwritten |
+| Four-hour network outage | Keep the ESP32 powered, enable a verified sensor provider, block Broker/Backend delivery for four hours | At 60-second sampling, 240 complete batches are durably queued; no pending record is overwritten |
+| Power loss | Remove board power after known committed records exist, then reboot | No samples are claimed during the outage; committed records recover and delivery waits for trusted UTC |
 | Broker loss | Stop/restrict the broker, submit samples, then restore it | Reconnect and retry preserve the original packet bytes and `messageId` |
 | Expiry while broker is offline | Keep trusted UTC synchronized, disconnect the broker through a packet's 24-hour deadline, then restore it | Packet becomes terminal `EXPIRED` while disconnected, is reclaimed by compaction, and is never published after reconnect |
 | Backend ACK delay | Allow broker PUBACK but delay/drop the terminal ACK | Record remains pending after PUBACK; retry reuses the same `messageId` |
@@ -177,5 +202,68 @@ models, wiring revision, supply voltage, broker environment, test scenario,
 observed `messageId`, serial log excerpt with credentials removed, Backend
 receipt/measurement query result, queue state and PASS/FAIL/BLOCKED outcome.
 
-Do not mark physical acceptance complete until all required fault scenarios,
-sensor comparisons and power-interruption tests have actual recorded evidence.
+Do not mark full hardware acceptance complete until all required fault
+scenarios, sensor comparisons and power-interruption tests have actual recorded
+evidence. The synthetic pipeline result below covers the narrower firmware
+mission scope.
+
+## 9. Recorded synthetic telemetry run — 2026-12-14
+
+The connected board was ESP32-D0WD-V3 revision v3.1 with 4 MiB Flash at
+`/dev/cu.usbserial-210`. The existing commissioned Device identity and key were
+reused. A read-only backup of the full 0x270000-byte telemetry partition was
+saved before flashing; the backup began with the v3 `BQTG` journal header. The
+flash command wrote only the bootloader, partition table (unchanged) and
+application image; it did not write the telemetry partition.
+
+| Evidence | 15-second profile | 60-second profile | Combined |
+| --- | ---: | ---: | ---: |
+| Effective interval observed in firmware | 15 s | 60 s | Both exact |
+| Consecutive acquisition cycles | 19 | 28 | 47 |
+| Complete three-reading batches admitted to Flash | 19 | 28 | 47 |
+| MQTT publish attempts accepted by client | 7 | At least 47 (34 captured plus 13 after monitor exit) | At least 54 |
+| Broker PUBACKs | 7 | At least 47 | At least 54 |
+| Backend packet receipts | 7 | 40 new receipts | 47 |
+| Accepted measurement rows | 21 | 120 new measurements | 141 |
+| Terminal `DONE` ACKs received | 6 | 41 (includes one delayed ACK from profile A) | 47 |
+| Journal records retired | 6 | 41 | 47 |
+
+The 15-second monitor captured 16 of the 19 cycles; three more completed while
+the board continued running between monitor sessions. The next boot recovered
+13 pending and 6 completed records from the telemetry journal, proving pending
+record recovery across the profile flash/reboot. The 60-second monitor captured
+15 cycles; 13 more completed after that monitor exited. PostgreSQL confirms
+19 acquisition timestamps exactly 15 seconds apart and 28 exactly 60 seconds
+apart. The monitor captured 41 publish/PUBACK pairs; 13 more successful
+post-monitor deliveries are confirmed by the final Backend receipt count. The
+at-least-54 publish/PUBACK total includes seven retries. The Backend committed
+47 unique packet receipts, each with exactly three accepted measurements.
+Every receipt has terminal outcome `DONE`. Seven duplicate or delayed ACKs were
+observed and ignored by exact messageId correlation; they did not retire the
+wrong record. The final database snapshot at 2026-12-14 09:12:18 UTC contained
+47 receipts and 141 measurements; the Redis ACK consumer group had zero pending
+entries, and EMQX showed the Device connected with zero in-flight, enqueued or
+dropped messages.
+
+The initial MQTT disconnect root cause was an unconditional commissioning
+validation publish made with the already-active operational Device credential.
+The Backend correctly denies `/validation` to an active `DEVICE` credential,
+and EMQX was configured to disconnect clients on authorization denial. The
+firmware now gates that one-time exchange behind the default-off
+`CONFIG_GREENHOUSE_MQTT_RUN_COMMISSIONING_VALIDATION` option. Both development
+profiles disabled it. No transport EOF, MQTT disconnect or post-fix authorization
+denial appeared during the two physical runs; the device remained connected.
+
+The local Backend runtime also had a stale duplicate MQTT adapter (PID 42996)
+with a Redis connection but no EMQX socket. Its ACK publisher consumer held
+pending `gh:ack` entries. SIGTERM caused it to release those entries; the active
+adapter (PID 79195) remained connected to EMQX and the Redis ACK consumer group
+returned to zero pending entries. PID 42996 did not exit after SIGTERM and still
+has a Redis-only socket, but its ACK consumer stopped refreshing pending entries;
+the active adapter handled the backlog. It should be stopped cleanly from its
+own development terminal before another Backend adapter is started. Backend
+source and security rules were not modified.
+
+This run verifies the requested synthetic telemetry pipeline on real ESP32
+hardware. It does not verify physical sensors, calibration, brownout/power-cut
+recovery, erase endurance, or the remaining fault-injection campaign.

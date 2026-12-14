@@ -115,7 +115,7 @@ esp_err_t greenhouse_telemetry_start(void);
 /** Persist a caller-provided batch for asynchronous reliable delivery. */
 esp_err_t greenhouse_telemetry_submit_batch(
     const char *recorded_at, const greenhouse_telemetry_reading_t *readings,
-    size_t reading_count);
+    size_t reading_count, char message_id_out[37], uint64_t *record_id_out);
 
 /** Persist the configured simulated three-reading demo batch. */
 esp_err_t greenhouse_telemetry_send_test_batch(void);

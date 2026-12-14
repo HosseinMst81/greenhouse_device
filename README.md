@@ -1,10 +1,11 @@
 # Smart Greenhouse Device
 
 ESP32 firmware for connecting a greenhouse device to the Smart Greenhouse
-Backend. The firmware currently provides Wi-Fi connectivity, UTC time sync,
-MQTT commissioning, and a flash-backed telemetry delivery queue. An opt-in
-simulated batch helper is available for isolated bring-up tests; physical sensor
-acquisition is not yet implemented.
+Backend. The firmware provides Wi-Fi connectivity, UTC time sync, MQTT
+commissioning, a flash-backed telemetry delivery queue, and configurable
+periodic acquisition through a sensor-provider interface. The development-only
+synthetic provider emits complete, gradually varying measurements; physical
+sensor acquisition is not yet implemented.
 
 This guide is the starting point for firmware developers and hardware
 integrators. It describes the checked-in implementation. Hardware details that
@@ -20,9 +21,9 @@ have not been confirmed are called out explicitly rather than guessed.
 | Network | Wi-Fi station mode; configure a 2.4 GHz network |
 | Transport | MQTT 3.1.1, QoS 1, TLS and certificate verification enabled by default |
 | Identity | Backend-provisioned Device UUID and Device API key |
-| Telemetry | Backend Protocol v2, UUIDv4 packet identity, persistent local journal, background delivery and terminal ACK handling |
-| Sensors | No physical sensor drivers or GPIO/I²C/SPI pin assignments are present; no simulated values are published during normal startup |
-| Hardware acceptance | Host tests exist; physical power-loss, Wi-Fi, broker and sensor acceptance must be run on the target board |
+| Telemetry | Backend Protocol v2, UUIDv4 packet identity, persistent local journal, periodic sampling task, background delivery and terminal ACK handling |
+| Sensors | Deterministic simulation is opt-in; no physical sensor drivers or GPIO/I²C/SPI pin assignments are present |
+| Hardware acceptance | Automatic synthetic telemetry verified on the ESP32 at 15-second and 60-second intervals; power-loss and physical sensor acceptance remain open |
 
 The repository does not identify the exact ESP32 module/development-board model,
 revision, antenna arrangement, power supply, or connector pinout. Confirm those
@@ -43,30 +44,34 @@ flowchart TD
     G --> I[Start MQTT TLS session]
     H --> I
     I --> J{MQTT connected?}
-    J -->|Yes| K[Publish commissioning validation]
-    K --> L[Wait for broker PUBACK and validation session disconnect]
-    L --> M[Reconnect as provisioned Device]
-    J -->|No| N[Delivery task waits and retries]
-    M --> O[Start telemetry delivery task]
-    N --> O
-    O --> P[Read trusted UTC and durably expire overdue packets]
-    P --> Q{Any packets expired?}
-    Q -->|Yes| P
-    Q -->|No| R[Check MQTT connection and ACK subscription]
-    R --> S[Subscribe to device ACK topic; require SUBACK]
-    S --> T[Read oldest pending immutable journal record]
-    T --> U[Publish telemetry at QoS 1]
-    U --> V[Wait for broker PUBACK]
-    V --> W[Wait for matching Backend DONE or DROP]
-    W -->|DONE| X[Commit completed state]
-    W -->|DROP| Y[Commit terminal dropped state and bounded reason]
-    W -->|Timeout / disconnect| Z[Commit retry state and back off]
-    Z --> P
-    X --> P
-    Y --> P
-    SENSOR[Application sensor task / future integration] --> SUBMIT[greenhouse_telemetry_submit_batch]
+    J -->|Yes| K{Validation-only credential and commissioning flag enabled?}
+    K -->|Yes| L[Publish commissioning validation]
+    L --> M[Wait for broker PUBACK and validation session disconnect]
+    M --> N[Reconnect as operational Device]
+    K -->|No| O[Continue as operational Device]
+    J -->|No| P[Delivery task waits and retries]
+    N --> Q[Start telemetry delivery task]
+    O --> Q
+    P --> Q
+    Q --> R[Read trusted UTC and durably expire overdue packets]
+    R --> S{Any packets expired?}
+    S -->|Yes| R
+    S -->|No| T[Check MQTT connection and ACK subscription]
+    T --> U[Subscribe to device ACK topic; require SUBACK]
+    U --> V[Read oldest pending immutable journal record]
+    V --> W[Publish telemetry at QoS 1]
+    W --> X[Wait for broker PUBACK]
+    X --> Y[Wait for matching Backend DONE or DROP]
+    Y -->|DONE| Z[Commit completed state]
+    Y -->|DROP| AA[Commit terminal dropped state and bounded reason]
+    Y -->|Timeout / disconnect| AB[Commit retry state and back off]
+    AB --> R
+    Z --> R
+    AA --> R
+    SENSOR[Configured sensor provider] --> SAMPLE[Periodic acquisition task]
+    SAMPLE --> SUBMIT[greenhouse_telemetry_submit_batch]
     SUBMIT --> VALIDATE[Validate, serialize and persist packet]
-    VALIDATE --> P
+    VALIDATE --> R
 ```
 
 `PUBACK` means the MQTT broker accepted the QoS 1 publish. Only the matching
@@ -85,6 +90,7 @@ Backend ACKs using the immutable UUIDv4 `messageId` stored with each packet.
 | `components/greenhouse_mqtt/` | MQTT/TLS transport, QoS acknowledgements, subscriptions and reconnect |
 | `components/greenhouse_validation/` | Backend connectivity validation message and session transition |
 | `components/greenhouse_telemetry/` | Packet validation, durable queue, journal and delivery task |
+| `components/greenhouse_sampling/` | Periodic scheduler, sensor-provider interface and opt-in simulator |
 | `docs/commissioning.md` | Backend provisioning and commissioning workflow |
 | `docs/hardware-and-bringup.md` | Hardware facts, bench setup and first-flash procedure |
 | `docs/telemetry-delivery-reliability.md` | Queue format, delivery semantics, recovery and limitations |
@@ -186,20 +192,24 @@ packet. A terminal ACK must carry the same `messageId`; `recordedAt` is sample
 time and is not used for correlation. See the authoritative [Backend Telemetry
 Protocol v2](https://github.com/HosseinMst81/Smart-Greenhouse-Platform-/blob/integration/backend/doc/Telemetry-Protocol-v2.md).
 
-The current demo batch is:
+The opt-in synthetic provider emits gradually varying measurements within these
+bounded development ranges:
 
-| Metric | Value | Unit |
+| Metric | Synthetic range | Unit |
 | --- | ---: | --- |
-| `temp_ambient_1` | 24.5 | °C |
-| `humidity_ambient_1` | 90 | % |
-| `co2_level` | 1200 | ppm |
+| `temp_ambient_1` | 21–23 | °C |
+| `humidity_ambient_1` | 88–92 | % |
+| `co2_level` | 800–1200 | ppm |
 
-These are simulated values, not readings from attached sensors. Future sensor
-integration should call `greenhouse_telemetry_submit_batch()` with a valid UTC
-timestamp and 1–32 unique metric readings. The function generates a new UUIDv4
-for every newly submitted batch and returns after the packet
-has been validated and committed to the local queue; background delivery then
-handles MQTT and Backend acknowledgements.
+These are synthetic development values, not readings from attached sensors or
+agricultural control recommendations. Production Kconfig defaults to no sensor
+provider. Use `scripts/configure-telemetry-profile.sh 15` or `... 60` to create a
+local profile that explicitly enables the synthetic provider and builds the
+selected interval without source edits. The generated `sdkconfig.dev-*` files
+preserve the current local Device credentials and are Git-ignored. The physical
+provider choice is reserved for a future verified driver. The automatic task
+waits one full configured interval before its first sample and then uses
+monotonic no-catch-up scheduling.
 
 The queue retains the original serialized packet for retries, recovers records
 after reboot, and stores Backend `DROP` outcomes as terminal records with only
@@ -210,10 +220,14 @@ background task retries at 5, 10, 20, 40, 80, 160 and then 300 second intervals
 until synchronization succeeds. The retry task makes trusted UTC available to
 telemetry without a reboot. Its trust flag is reset on every boot.
 
-The queue's current limits are 64 record slots and 16 KiB per serialized packet,
-further bounded by the dedicated flash partition. Queue-full and flash errors
-are reported to the caller and logs; pending records are not overwritten to
-make room for a new sample.
+The queue's current limits are 300 record slots and 16 KiB per serialized packet,
+further bounded by the dedicated flash partition. At the 60-second default this
+provides five hours of 237-byte three-reading batches, including a 25% margin
+over the four-hour target. At 15 seconds it provides 75 minutes. Larger packets
+are limited by journal byte capacity. Queue-full and flash errors are reported;
+pending records are never overwritten. See
+[`docs/telemetry-delivery-reliability.md`](docs/telemetry-delivery-reliability.md)
+for the full storage, RAM and Flash-write calculations.
 
 ## Verification and known gaps
 
@@ -222,13 +236,14 @@ resolved the `espressif/cjson` dependency. The tests cover packet and ACK
 validation, lifecycle transitions, persistent journal recovery, interrupted
 writes, capacity and compaction behavior.
 
-The host suite does not verify the ESP32 flash driver, power-loss behavior on
-real hardware, Wi-Fi coverage, TLS trust configuration, broker authorization,
-Backend persistence, or sensor accuracy. There are no checked-in sensor
-drivers, electrical schematics, connector tables, GPIO assignments, or
-calibration procedures yet. Those must be supplied and verified as part of the
-hardware integration work before a physical sensor assembly can be reproduced
-from this repository alone.
+The 2026-12-14 physical run verified synthetic sampling, Flash admission,
+TLS/MQTT delivery, Backend persistence and terminal ACK retirement on the
+ESP32. The host suite itself does not verify the ESP32 flash driver, brownout
+behavior, physical sensor accuracy or electrical integration. There are no
+checked-in physical sensor drivers, electrical schematics, connector tables,
+GPIO assignments or calibration procedures yet. Those must be supplied and
+verified before a physical sensor assembly can be reproduced from this
+repository alone.
 
 ## Developer workflow
 

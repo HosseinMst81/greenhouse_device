@@ -20,7 +20,32 @@ menu "Greenhouse Telemetry Configuration"
 
     config GREENHOUSE_TELEMETRY_QUEUE_HIGH_WATER
         int "Telemetry queue high-water warning threshold (records)"
-        range 1 64
-        default 48
+        range 1 300
+        default 240
+
+    config GREENHOUSE_TELEMETRY_SAMPLE_INTERVAL_SECONDS
+        int "Telemetry sampling interval (seconds)"
+        range 15 3600
+        default 60
+        help
+            Period between complete environmental telemetry batches. Set to 15
+            seconds for connected development/stress testing.
+
+    choice GREENHOUSE_SENSOR_PROVIDER
+        prompt "Environmental sensor provider"
+        default GREENHOUSE_SENSOR_PROVIDER_NONE
+        help
+            Select the source of environmental telemetry. Synthetic data is for
+            development only and must never be mistaken for physical readings.
+
+        config GREENHOUSE_SENSOR_PROVIDER_NONE
+            bool "No sensor provider (safe production default)"
+
+        config GREENHOUSE_TELEMETRY_ENABLE_SIMULATED_SENSORS
+            bool "Synthetic development sensor provider"
+
+        config GREENHOUSE_SENSOR_PROVIDER_PHYSICAL
+            bool "Physical sensor provider (reserved; not implemented)"
+    endchoice
 
 endmenu
