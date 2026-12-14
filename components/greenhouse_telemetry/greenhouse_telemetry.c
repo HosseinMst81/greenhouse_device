@@ -281,8 +281,9 @@ static void telemetry_delivery_task(void *argument)
             continue;
         }
 
-        ESP_LOGI(TAG, "Publishing persisted telemetry: record_id=%llu bytes=%u retry=%u",
-                 (unsigned long long)record.record_id, (unsigned int)record.payload_length,
+        ESP_LOGI(TAG, "MQTT publish attempt: record_id=%llu messageId=%s topic=%s qos=1 bytes=%u retry=%u",
+                 (unsigned long long)record.record_id, record.message_id,
+                 telemetry_topic, (unsigned int)record.payload_length,
                  (unsigned int)record.retry_count);
         error = greenhouse_telemetry_queue_transition(
             record.record_id, GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBLISH_STARTED, NULL);
@@ -380,11 +381,12 @@ static void telemetry_delivery_task(void *argument)
             }
             free(ack_envelope);
             if (done) {
-                ESP_LOGI(TAG, "Application delivery completed: record_id=%llu recordedAt=%s",
-                         (unsigned long long)record.record_id, record.recorded_at);
+                ESP_LOGI(TAG, "Backend terminal ACK outcome=DONE; journal retirement committed: record_id=%llu messageId=%s recordedAt=%s",
+                         (unsigned long long)record.record_id, record.message_id,
+                         record.recorded_at);
             } else {
-                ESP_LOGW(TAG, "Backend DROP terminally retired: record_id=%llu reason=%s rejected=%d",
-                         (unsigned long long)record.record_id,
+                ESP_LOGW(TAG, "Backend terminal ACK outcome=DROP; journal retirement committed: record_id=%llu messageId=%s reason=%s rejected=%d",
+                         (unsigned long long)record.record_id, record.message_id,
                          ack.has_reason ? ack.reason : "unspecified",
                          ack.has_rejected ? ack.rejected_count : 0);
             }
@@ -409,7 +411,20 @@ static void telemetry_delivery_task(void *argument)
 
 esp_err_t greenhouse_telemetry_prepare(void)
 {
-    return greenhouse_telemetry_queue_init();
+    esp_err_t error = greenhouse_telemetry_queue_init();
+    if (error != ESP_OK) return error;
+    greenhouse_telemetry_queue_stats_t stats;
+    error = greenhouse_telemetry_queue_stats(&stats);
+    if (error == ESP_OK) {
+        const size_t occupancy = stats.pending_count + stats.completed_count +
+                                 stats.dropped_count + stats.expired_count;
+        ESP_LOGI(TAG, "Flash journal ready: max_live_records=%u high_water=%u occupancy=%u pending=%u free_bytes=%u/%u",
+                 (unsigned int)GREENHOUSE_TELEMETRY_QUEUE_MAX_RECORDS,
+                 (unsigned int)CONFIG_GREENHOUSE_TELEMETRY_QUEUE_HIGH_WATER,
+                 (unsigned int)occupancy, (unsigned int)stats.pending_count,
+                 (unsigned int)stats.free_bytes, (unsigned int)stats.capacity_bytes);
+    }
+    return error;
 }
 
 esp_err_t greenhouse_telemetry_start(void)
@@ -432,8 +447,12 @@ esp_err_t greenhouse_telemetry_start(void)
 esp_err_t greenhouse_telemetry_submit_batch(
     const char *recorded_at,
     const greenhouse_telemetry_reading_t *readings,
-    size_t reading_count)
+    size_t reading_count,
+    char message_id_out[37],
+    uint64_t *record_id_out)
 {
+    if (message_id_out != NULL) message_id_out[0] = '\0';
+    if (record_id_out != NULL) *record_id_out = 0;
     if (!s_started) return ESP_ERR_INVALID_STATE;
     char *payload = malloc(TELEMETRY_MAX_PACKET_SIZE + 1U);
     if (payload == NULL) return ESP_ERR_NO_MEM;
@@ -452,6 +471,8 @@ esp_err_t greenhouse_telemetry_submit_batch(
         error = greenhouse_telemetry_queue_enqueue(
             message_id, recorded_at, payload, payload_length, &record_id);
         if (error == ESP_OK) {
+            if (message_id_out != NULL) memcpy(message_id_out, message_id, sizeof(message_id));
+            if (record_id_out != NULL) *record_id_out = record_id;
             ESP_LOGI(TAG, "Telemetry batch accepted into durable queue: record_id=%llu messageId=%s readings=%u bytes=%u",
                      (unsigned long long)record_id, message_id, (unsigned int)reading_count,
                      (unsigned int)payload_length);
@@ -476,5 +497,5 @@ esp_err_t greenhouse_telemetry_send_test_batch(void)
                  s_test_measurements[index].unit);
     }
     return greenhouse_telemetry_submit_batch(
-        recorded_at, readings, sizeof(readings) / sizeof(readings[0]));
+        recorded_at, readings, sizeof(readings) / sizeof(readings[0]), NULL, NULL);
 }
