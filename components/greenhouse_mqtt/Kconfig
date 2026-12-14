@@ -62,4 +62,12 @@ menu "Greenhouse MQTT Configuration"
         range 1000 120000
         default 30000
 
+    config GREENHOUSE_MQTT_RUN_COMMISSIONING_VALIDATION
+        bool "Run the one-time validation exchange for a validation-only credential"
+        default n
+        help
+            Enable only while installing a newly provisioned validation-only
+            Device credential. Keep disabled for an already commissioned Device
+            using its active operational credential.
+
 endmenu
