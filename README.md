@@ -3,9 +3,9 @@
 ESP32 firmware for connecting a greenhouse device to the Smart Greenhouse
 Backend. The firmware provides Wi-Fi connectivity, UTC time sync, MQTT
 commissioning, a flash-backed telemetry delivery queue, and configurable
-periodic acquisition through a sensor-provider interface. The only implemented
-provider is an explicitly enabled deterministic simulator; physical sensor
-acquisition is not yet implemented.
+periodic acquisition through a sensor-provider interface. The development-only
+synthetic provider emits complete, gradually varying measurements; physical
+sensor acquisition is not yet implemented.
 
 This guide is the starting point for firmware developers and hardware
 integrators. It describes the checked-in implementation. Hardware details that
@@ -23,7 +23,7 @@ have not been confirmed are called out explicitly rather than guessed.
 | Identity | Backend-provisioned Device UUID and Device API key |
 | Telemetry | Backend Protocol v2, UUIDv4 packet identity, persistent local journal, periodic sampling task, background delivery and terminal ACK handling |
 | Sensors | Deterministic simulation is opt-in; no physical sensor drivers or GPIO/I²C/SPI pin assignments are present |
-| Hardware acceptance | Host tests exist; physical power-loss, Wi-Fi, broker and sensor acceptance must be run on the target board |
+| Hardware acceptance | Automatic synthetic telemetry verified on the ESP32 at 15-second and 60-second intervals; power-loss and physical sensor acceptance remain open |
 
 The repository does not identify the exact ESP32 module/development-board model,
 revision, antenna arrangement, power supply, or connector pinout. Confirm those
@@ -44,31 +44,34 @@ flowchart TD
     G --> I[Start MQTT TLS session]
     H --> I
     I --> J{MQTT connected?}
-    J -->|Yes| K[Publish commissioning validation]
-    K --> L[Wait for broker PUBACK and validation session disconnect]
-    L --> M[Reconnect as provisioned Device]
-    J -->|No| N[Delivery task waits and retries]
-    M --> O[Start telemetry delivery task]
-    N --> O
-    O --> P[Read trusted UTC and durably expire overdue packets]
-    P --> Q{Any packets expired?}
-    Q -->|Yes| P
-    Q -->|No| R[Check MQTT connection and ACK subscription]
-    R --> S[Subscribe to device ACK topic; require SUBACK]
-    S --> T[Read oldest pending immutable journal record]
-    T --> U[Publish telemetry at QoS 1]
-    U --> V[Wait for broker PUBACK]
-    V --> W[Wait for matching Backend DONE or DROP]
-    W -->|DONE| X[Commit completed state]
-    W -->|DROP| Y[Commit terminal dropped state and bounded reason]
-    W -->|Timeout / disconnect| Z[Commit retry state and back off]
-    Z --> P
-    X --> P
-    Y --> P
+    J -->|Yes| K{Validation-only credential and commissioning flag enabled?}
+    K -->|Yes| L[Publish commissioning validation]
+    L --> M[Wait for broker PUBACK and validation session disconnect]
+    M --> N[Reconnect as operational Device]
+    K -->|No| O[Continue as operational Device]
+    J -->|No| P[Delivery task waits and retries]
+    N --> Q[Start telemetry delivery task]
+    O --> Q
+    P --> Q
+    Q --> R[Read trusted UTC and durably expire overdue packets]
+    R --> S{Any packets expired?}
+    S -->|Yes| R
+    S -->|No| T[Check MQTT connection and ACK subscription]
+    T --> U[Subscribe to device ACK topic; require SUBACK]
+    U --> V[Read oldest pending immutable journal record]
+    V --> W[Publish telemetry at QoS 1]
+    W --> X[Wait for broker PUBACK]
+    X --> Y[Wait for matching Backend DONE or DROP]
+    Y -->|DONE| Z[Commit completed state]
+    Y -->|DROP| AA[Commit terminal dropped state and bounded reason]
+    Y -->|Timeout / disconnect| AB[Commit retry state and back off]
+    AB --> R
+    Z --> R
+    AA --> R
     SENSOR[Configured sensor provider] --> SAMPLE[Periodic acquisition task]
     SAMPLE --> SUBMIT[greenhouse_telemetry_submit_batch]
     SUBMIT --> VALIDATE[Validate, serialize and persist packet]
-    VALIDATE --> P
+    VALIDATE --> R
 ```
 
 `PUBACK` means the MQTT broker accepted the QoS 1 publish. Only the matching
@@ -189,22 +192,24 @@ packet. A terminal ACK must carry the same `messageId`; `recordedAt` is sample
 time and is not used for correlation. See the authoritative [Backend Telemetry
 Protocol v2](https://github.com/HosseinMst81/Smart-Greenhouse-Platform-/blob/integration/backend/doc/Telemetry-Protocol-v2.md).
 
-The opt-in deterministic simulator returns:
+The opt-in synthetic provider emits gradually varying measurements within these
+bounded development ranges:
 
-| Metric | Value | Unit |
+| Metric | Synthetic range | Unit |
 | --- | ---: | --- |
-| `temp_ambient_1` | 24.5 | °C |
-| `humidity_ambient_1` | 90 | % |
-| `co2_level` | 1200 | ppm |
+| `temp_ambient_1` | 21–23 | °C |
+| `humidity_ambient_1` | 88–92 | % |
+| `co2_level` | 800–1200 | ppm |
 
-These are simulated values, not readings from attached sensors. Periodic
-acquisition defaults to 60 seconds. Set
-`CONFIG_GREENHOUSE_TELEMETRY_SAMPLE_INTERVAL_SECONDS=15` for connected
-development/stress testing. The simulator is disabled unless
-`CONFIG_GREENHOUSE_TELEMETRY_ENABLE_SIMULATED_SENSORS=y` is explicitly set.
-Without a configured provider, the acquisition task remains disabled. A provider
-must return all three required metrics as finite, valid readings; incomplete,
-stale, unavailable, or invalid batches are skipped.
+These are synthetic development values, not readings from attached sensors or
+agricultural control recommendations. Production Kconfig defaults to no sensor
+provider. Use `scripts/configure-telemetry-profile.sh 15` or `... 60` to create a
+local profile that explicitly enables the synthetic provider and builds the
+selected interval without source edits. The generated `sdkconfig.dev-*` files
+preserve the current local Device credentials and are Git-ignored. The physical
+provider choice is reserved for a future verified driver. The automatic task
+waits one full configured interval before its first sample and then uses
+monotonic no-catch-up scheduling.
 
 The queue retains the original serialized packet for retries, recovers records
 after reboot, and stores Backend `DROP` outcomes as terminal records with only
@@ -231,13 +236,14 @@ resolved the `espressif/cjson` dependency. The tests cover packet and ACK
 validation, lifecycle transitions, persistent journal recovery, interrupted
 writes, capacity and compaction behavior.
 
-The host suite does not verify the ESP32 flash driver, power-loss behavior on
-real hardware, Wi-Fi coverage, TLS trust configuration, broker authorization,
-Backend persistence, or sensor accuracy. There are no checked-in sensor
-drivers, electrical schematics, connector tables, GPIO assignments, or
-calibration procedures yet. Those must be supplied and verified as part of the
-hardware integration work before a physical sensor assembly can be reproduced
-from this repository alone.
+The 2026-12-14 physical run verified synthetic sampling, Flash admission,
+TLS/MQTT delivery, Backend persistence and terminal ACK retirement on the
+ESP32. The host suite itself does not verify the ESP32 flash driver, brownout
+behavior, physical sensor accuracy or electrical integration. There are no
+checked-in physical sensor drivers, electrical schematics, connector tables,
+GPIO assignments or calibration procedures yet. Those must be supplied and
+verified before a physical sensor assembly can be reproduced from this
+repository alone.
 
 ## Developer workflow
 
