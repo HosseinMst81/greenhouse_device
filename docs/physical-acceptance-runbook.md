@@ -23,12 +23,16 @@ can change when the board is reconnected.
 
 ## 1. Build and host checks
 
-From the firmware repository root:
+From the firmware repository root, after activating ESP-IDF 6.1.1:
 
 ```bash
 source "$HOME/.espressif/tools/activate_idf_v6.1.1.sh"
 idf.py --version
+idf.py -B build-acceptance build
 tests/host/run.sh
+idf.py -B build-acceptance size
+idf.py -B build-acceptance size-components
+idf.py -B build-acceptance partition-table
 scripts/configure-telemetry-profile.sh 15
 scripts/configure-telemetry-profile.sh 60
 idf.py -B build-dev-15s size
@@ -36,9 +40,14 @@ idf.py -B build-dev-60s size
 git diff --check
 ```
 
-Expected results: ESP-IDF reports 6.1.1, all host suites print PASS, both
-development-profile ESP32 builds complete, the application fits the 1.5 MiB
-factory partition, and each ELF contains its selected interval marker.
+Expected results: ESP-IDF reports 6.1.1, all host suites print PASS, the clean
+default build uses TLS with certificate verification, and the application fits
+the 1.5 MiB factory partition. Record the exact `greenhouse_device.bin` byte
+count, the `size` output, static DRAM usage, and free bytes in the factory app
+partition in the acceptance report. Both development-profile ESP32 builds must
+also complete and each ELF must contain its selected interval marker. The
+expanded host suite injects partial writes at the journal event header, payload,
+padding and commit-marker boundaries for both enqueue and state transitions.
 
 ## 2. Confirm the board before flashing
 

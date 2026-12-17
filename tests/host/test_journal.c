@@ -440,6 +440,80 @@ static void test_partial_record_header_is_not_published(void)
     free(flash);
 }
 
+static void test_enqueue_and_state_event_write_fault_boundaries(void)
+{
+    const char original_payload[] = "committed-before-fault";
+    const char rejected_payload[] = "must-not-appear-after-recovery";
+
+    /* Inject a partial write at the header, aligned payload, padding, and commit marker. */
+    for (int failed_write = 1; failed_write <= 4; ++failed_write) {
+        fake_flash_t *flash = malloc(sizeof(*flash));
+        greenhouse_telemetry_journal_t *journal = calloc(1, sizeof(*journal));
+        assert(flash != NULL && journal != NULL);
+        init_flash(flash);
+        init_journal(journal, flash);
+        uint64_t original_id = 0;
+        enqueue(journal, original_payload, &original_id);
+
+        flash->fail_operation = flash->operation_count + failed_write;
+        uint64_t rejected_id = 0;
+        assert(greenhouse_telemetry_journal_enqueue(
+            journal, "550e8400-e29b-41d4-a716-000000000041",
+            "2026-12-11T00:00:01.000Z", rejected_payload,
+            sizeof(rejected_payload) - 1U, &rejected_id) == ESP_FAIL);
+        flash->fail_operation = 0;
+
+        free(journal);
+        journal = calloc(1, sizeof(*journal));
+        assert(journal != NULL);
+        init_journal(journal, flash);
+        greenhouse_telemetry_queue_record_t pending;
+        assert(greenhouse_telemetry_journal_next_pending(journal, &pending) == ESP_OK);
+        assert(pending.record_id == original_id);
+        char restored[sizeof(original_payload)];
+        assert(greenhouse_telemetry_journal_read_payload(
+            journal, original_id, restored, sizeof(restored), NULL) == ESP_OK);
+        assert(strcmp(restored, original_payload) == 0);
+        greenhouse_telemetry_queue_stats_t stats;
+        assert(greenhouse_telemetry_journal_stats(journal, &stats) == ESP_OK);
+        assert(stats.pending_count == 1 && stats.recovered_torn_tail);
+        free(journal);
+        free(flash);
+    }
+
+    /* A state event must remain unapplied until its commit marker is durable. */
+    for (int failed_write = 1; failed_write <= 4; ++failed_write) {
+        fake_flash_t *flash = malloc(sizeof(*flash));
+        greenhouse_telemetry_journal_t *journal = calloc(1, sizeof(*journal));
+        assert(flash != NULL && journal != NULL);
+        init_flash(flash);
+        init_journal(journal, flash);
+        uint64_t original_id = 0;
+        enqueue(journal, original_payload, &original_id);
+
+        flash->fail_operation = flash->operation_count + failed_write;
+        assert(greenhouse_telemetry_journal_transition(
+            journal, original_id,
+            GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBLISH_STARTED, NULL) == ESP_FAIL);
+        flash->fail_operation = 0;
+
+        free(journal);
+        journal = calloc(1, sizeof(*journal));
+        assert(journal != NULL);
+        init_journal(journal, flash);
+        greenhouse_telemetry_queue_record_t pending;
+        assert(greenhouse_telemetry_journal_next_pending(journal, &pending) == ESP_OK);
+        assert(pending.record_id == original_id);
+        assert(pending.state == GREENHOUSE_TELEMETRY_RECORD_PERSISTED);
+        char restored[sizeof(original_payload)];
+        assert(greenhouse_telemetry_journal_read_payload(
+            journal, original_id, restored, sizeof(restored), NULL) == ESP_OK);
+        assert(strcmp(restored, original_payload) == 0);
+        free(journal);
+        free(flash);
+    }
+}
+
 static void test_message_id_identity_is_independent_of_recorded_at(void)
 {
     fake_flash_t *flash = malloc(sizeof(*flash));
@@ -744,6 +818,7 @@ int main(void)
     test_fixed_expiration_survives_reboot_and_terminal_commit();
     test_storage_write_failure_and_committed_crc_corruption();
     test_partial_record_header_is_not_published();
+    test_enqueue_and_state_event_write_fault_boundaries();
     test_message_id_identity_is_independent_of_recorded_at();
     test_queue_limit_and_corrupt_partition_protection();
     test_v2_journal_fails_closed_without_modification();
