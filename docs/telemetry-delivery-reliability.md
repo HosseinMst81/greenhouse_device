@@ -368,7 +368,9 @@ demo and is not used by the automatic sampler. Periodic synthetic sampling is
 available only when `CONFIG_GREENHOUSE_TELEMETRY_ENABLE_SIMULATED_SENSORS` is
 explicitly enabled in a development profile. Normal production configuration
 keeps the no-provider choice. There is no physical sensor acquisition driver,
-calibration path, or GPIO/I²C/SPI assignment in this repository yet.
+calibration path, or sensor GPIO/I²C/SPI assignment in this repository yet.
+The separate optional GPIO output bench component is disabled by default and
+does not participate in sampling or telemetry.
 
 The sampler starts automatically during normal firmware startup after the
 telemetry delivery service is initialized. It waits one complete configured

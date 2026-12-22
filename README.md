@@ -22,13 +22,14 @@ have not been confirmed are called out explicitly rather than guessed.
 | Transport | MQTT 3.1.1, QoS 1, TLS and certificate verification enabled by default |
 | Identity | Backend-provisioned Device UUID and Device API key |
 | Telemetry | Backend Protocol v2, UUIDv4 packet identity, persistent local journal, periodic sampling task, background delivery and terminal ACK handling |
-| Sensors | Deterministic simulation is opt-in; no physical sensor drivers or GPIO/I²C/SPI pin assignments are present |
+| Sensors and GPIO | No physical sensor drivers or sensor pin map; optional GPIO output bench component is disabled by default, with GPIO13 only a candidate pending carrier-board verification |
 | Hardware acceptance | Automatic synthetic telemetry verified on the ESP32 at 15-second and 60-second intervals; power-loss and physical sensor acceptance remain open |
 
 The repository does not identify the exact ESP32 module/development-board model,
 revision, antenna arrangement, power supply, or connector pinout. Confirm those
 from the board label and its vendor schematic before designing a carrier board
-or connecting sensors. Do not infer GPIO assignments from this firmware.
+or connecting sensors. The documented GPIO13 is only a silicon-level candidate,
+not a verified carrier-board pin assignment.
 
 ## System workflow
 
@@ -91,6 +92,7 @@ Backend ACKs using the immutable UUIDv4 `messageId` stored with each packet.
 | `components/greenhouse_validation/` | Backend connectivity validation message and session transition |
 | `components/greenhouse_telemetry/` | Packet validation, durable queue, journal and delivery task |
 | `components/greenhouse_sampling/` | Periodic scheduler, sensor-provider interface and opt-in simulator |
+| `components/greenhouse_gpio_output/` | Disabled-by-default GPIO output abstraction and bounded local indicator test |
 | `docs/commissioning.md` | Backend provisioning and commissioning workflow |
 | `docs/hardware-and-bringup.md` | Hardware facts, bench setup and first-flash procedure |
 | `docs/telemetry-delivery-reliability.md` | Queue format, delivery semantics, recovery and limitations |
@@ -241,9 +243,9 @@ TLS/MQTT delivery, Backend persistence and terminal ACK retirement on the
 ESP32. The host suite itself does not verify the ESP32 flash driver, brownout
 behavior, physical sensor accuracy or electrical integration. There are no
 checked-in physical sensor drivers, electrical schematics, connector tables,
-GPIO assignments or calibration procedures yet. Those must be supplied and
-verified before a physical sensor assembly can be reproduced from this
-repository alone.
+sensor GPIO assignments or calibration procedures yet. The optional GPIO
+output component documents GPIO13 as a silicon-level candidate only; its
+carrier-board availability and the indicator circuit remain unverified.
 
 ## Developer workflow
 

@@ -13,7 +13,7 @@ module or development-board schematic.
 | Flash layout | `partitions.csv` defines NVS, PHY init, factory app and `telemetry` data partitions | Preserve the checked-in offsets and sizes unless deliberately migrating stored data. |
 | Network | Wi-Fi station configuration | Provide a reachable 2.4 GHz access point. |
 | Debug/programming | ESP-IDF serial flash and monitor workflow | Identify the board's USB/UART port from its documentation and the host OS. |
-| Sensors | No sensor driver, bus initialization or GPIO assignment is present | Sensor wiring and pin mapping are still an open hardware integration task. |
+| Sensors and bench output | No physical sensor driver or sensor pin map; optional GPIO output component is disabled by default | GPIO13 is a silicon-capable candidate only; confirm carrier-board routing and attached circuitry before enabling it. |
 
 ## Read-only device probe
 
@@ -109,25 +109,82 @@ here.
 
 The firmware startup sequence in `main/main.c` is:
 
-1. Validate the locally configured Device UUID, API key and broker endpoint.
-2. Mount the telemetry partition and recover committed queue records.
-3. Initialize and start the Wi-Fi station, scan, connect and wait up to 30
+1. Initialize the optional GPIO output in logical OFF state. It is disabled by
+   default; when enabled, pin validation and inactive-latch setup happen before
+   the network and telemetry services.
+2. Validate the locally configured Device UUID, API key and broker endpoint.
+3. Mount the telemetry partition and recover committed queue records.
+4. Initialize and start the Wi-Fi station, scan, connect and wait up to 30
    seconds for an IP address.
-4. Attempt SNTP synchronization. Existing queued records can still be retried
+5. Attempt SNTP synchronization. Existing queued records can still be retried
    when time synchronization is unavailable; no simulated packet is created.
-5. When Wi-Fi and time are available, issue the HTTP `GET /livez` diagnostic.
-6. Start MQTT. If connected and time is valid, publish the commissioning
+6. When Wi-Fi and time are available, issue the HTTP `GET /livez` diagnostic.
+7. Start MQTT. If connected and time is valid, publish the commissioning
    validation message and wait for the expected validation-session disconnect
    and bounded reconnect.
-7. Start the telemetry delivery task. It reconnects as needed, subscribes to
+8. Start the telemetry delivery task. It reconnects as needed, subscribes to
    the ACK topic and processes persisted records.
-8. Keep the queue idle until real sensor acquisition is available. The
+9. Keep the queue idle until real sensor acquisition is available. The
    simulated demo helper is opt-in and must be used only in an isolated test
    environment.
 
 Useful log tags include `GREENHOUSE_MAIN`, `GREENHOUSE_WIFI`, `GREENHOUSE_TIME`,
 `GREENHOUSE_HTTP`, `GREENHOUSE_MQTT`, `GREENHOUSE_VALIDATION`,
 `GREENHOUSE_TELEMETRY`, and `GREENHOUSE_TELEMETRY_QUEUE`.
+
+## Optional GPIO output bench preparation
+
+The classic ESP32 silicon supports GPIO13 as a digital output and GPIO13 is
+not one of its boot-strapping pins. The current hardware evidence identifies
+the ESP32-D0WD-V3 silicon, but not the carrier-board model, schematic, header
+pinout, or existing board circuitry. GPIO13 is therefore only the default
+candidate in the disabled configuration; its availability and electrical
+suitability on the fitted board remain unverified. Do not enable it until the
+carrier-board documentation confirms that the pad is exposed and unused.
+GPIO13 is also multiplexed with JTAG MTCK, HSPI MOSI and touch-sensor T4; verify
+that the fitted module and any attached debug/peripheral circuitry do not use
+those functions before selecting it.
+
+The `greenhouse_gpio_output` component is independent of sampling and
+telemetry. It is disabled by default. When enabled, it preloads the inactive
+output latch before changing the pad to output mode, then reports the selected
+GPIO and polarity. The configuration supports active-high and active-low
+circuits. Logical OFF is low for active-high and high for active-low.
+
+Software cannot control the pad while the chip is in reset or before the
+application initializes it. The external circuit must therefore hold its
+input inactive during reset and boot: use a suitable external pull-down for
+active-high OFF or pull-up for active-low OFF, after checking the board and
+indicator input requirements. Internal pulls are disabled by this component.
+The current ESP-IDF configuration reboots after a fatal system panic, allowing
+the external bias to hold the input inactive after reset. Software cannot
+guarantee a safe level if execution stalls while actively driving ON; any
+future actuator driver would need an independent hardware enable/watchdog path
+that defaults disabled.
+Do not connect a relay, actuator, mains circuit, or any load whose electrical
+requirements have not been reviewed.
+
+To run the local indicator test after confirming the carrier-board pinout and
+the low-voltage indicator circuit, open `idf.py menuconfig` and enable
+`Greenhouse GPIO Output Bench` → `Enable the local GPIO output`. Confirm the
+GPIO number and active polarity, then enable `Run bounded local GPIO indicator
+test at startup`. The default test performs five cycles: 500 ms ON and 500 ms
+OFF per cycle, then leaves the output logically OFF. The cycle count can be
+configured from 1 to 60. Build and flash the local test configuration with
+`idf.py build` and `idf.py -p /dev/cu.usbserial-XXXX flash monitor`, replacing
+the port with the one currently reported by macOS. Keep the test disabled for
+normal firmware operation.
+
+Use only a known low-voltage indicator circuit with an appropriate current
+limiting resistor and verified voltage/current compatibility. With power
+removed, wire the indicator to the confirmed GPIO and board ground according
+to its polarity and circuit specification. Reboot and observe that the
+indicator stays inactive before the application starts, blinks for the
+configured finite test, and ends inactive. Repeat with a reset during the test
+and confirm the external bias keeps the circuit inactive while the ESP32 is
+reset. Record the board model/revision, pinout source, indicator part number,
+resistor, polarity, and observed result. Physical LED verification is pending;
+no relay hardware or actuator has been electrically validated.
 
 ## Hardware acceptance record
 
@@ -142,7 +199,8 @@ Complete this record for each board revision used for development or release:
 | Power supply model and rating | To be confirmed from board requirements |
 | USB/UART bridge and serial port | Record observed device path |
 | Sensor models and supply voltage | Not integrated in current firmware |
-| Sensor bus and GPIO pin map | Not defined in current repository |
+| Sensor bus and sensor GPIO pin map | Not defined in current repository |
+| Bench output GPIO | GPIO13 candidate; carrier-board availability and electrical suitability pending |
 | Firmware commit and ESP-IDF version | Record for each test |
 | Wi-Fi / TLS / broker test result | Record pass/fail and relevant non-secret logs |
 | Reboot and interrupted-write recovery | Test with queued records and verify no committed pending record is lost |

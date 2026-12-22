@@ -8,11 +8,18 @@
 #include "greenhouse_time.h"
 #include "greenhouse_wifi.h"
 #include "greenhouse_validation.h"
+#include "greenhouse_gpio_output.h"
 
 static const char *TAG = "GREENHOUSE_MAIN";
 
 void app_main(void)
 {
+    const esp_err_t gpio_error = greenhouse_gpio_output_init();
+    if (gpio_error != ESP_OK) {
+        ESP_LOGE(TAG, "GPIO output initialization failed: %s (0x%x); startup stopped with output disabled",
+                 esp_err_to_name(gpio_error), (unsigned int)gpio_error);
+        return;
+    }
     ESP_LOGI(TAG, "Smart Greenhouse Device Starting...");
     const esp_app_desc_t *app = esp_app_get_description();
     if (app != NULL) {
