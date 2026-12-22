@@ -161,8 +161,23 @@ the external bias to hold the input inactive after reset. Software cannot
 guarantee a safe level if execution stalls while actively driving ON; any
 future actuator driver would need an independent hardware enable/watchdog path
 that defaults disabled.
-Do not connect a relay, actuator, mains circuit, or any load whose electrical
-requirements have not been reviewed.
+
+The following items are still unverified and must be recorded during physical
+acceptance before this output can be considered for a relay driver:
+
+- Carrier-board GPIO13 exposure, routing and electrical connectivity.
+- GPIO output voltage/current limits against the selected indicator or driver
+  input requirements.
+- Relay input polarity and the actual transistor/opto-isolated driver circuit.
+- External pull-up/pull-down values and behavior during reset and boot.
+- Physical inactive level throughout power-up, reset and brownout.
+- Physical final OFF level after the bounded test, including a failed GPIO
+  write or interrupted test.
+- Electrical isolation, relay contact/load wiring and actuator-side safety.
+
+No schematic, relay module specification, driver circuit or isolation evidence
+is present in this repository. Do not connect a relay, actuator, mains circuit,
+or any load whose electrical requirements have not been reviewed.
 
 To run the local indicator test after confirming the carrier-board pinout and
 the low-voltage indicator circuit, open `idf.py menuconfig` and enable
@@ -182,9 +197,10 @@ to its polarity and circuit specification. Reboot and observe that the
 indicator stays inactive before the application starts, blinks for the
 configured finite test, and ends inactive. Repeat with a reset during the test
 and confirm the external bias keeps the circuit inactive while the ESP32 is
-reset. Record the board model/revision, pinout source, indicator part number,
-resistor, polarity, and observed result. Physical LED verification is pending;
-no relay hardware or actuator has been electrically validated.
+reset. Verify the physical final OFF level after the test with a meter or
+suitable logic probe. Record the board model/revision, pinout source, indicator
+part number, resistor, polarity, and observed result. Physical LED verification
+is pending; no relay hardware or actuator has been electrically validated.
 
 ## Hardware acceptance record
 

@@ -62,8 +62,13 @@ static void local_test_task(void *argument)
         }
         vTaskDelay(pdMS_TO_TICKS(500));
     }
-    (void)greenhouse_gpio_output_set(false);
-    ESP_LOGI(TAG, "Local indicator test completed; output left logically OFF");
+    const esp_err_t final_off_error = greenhouse_gpio_output_set(false);
+    if (final_off_error == ESP_OK) {
+        ESP_LOGI(TAG, "Local indicator test completed; output is logically OFF");
+    } else {
+        ESP_LOGE(TAG, "Local indicator test ended but final OFF command failed: %s",
+                 esp_err_to_name(final_off_error));
+    }
     vTaskDelete(NULL);
 }
 #endif
