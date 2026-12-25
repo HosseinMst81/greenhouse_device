@@ -381,7 +381,7 @@ An isolated test application is implemented at
 panel driver and XPT2046 touch driver, displays five color fields and a geometry
 pattern, and reports raw touch ADC coordinates over serial. It is standalone:
 no Wi-Fi, MQTT, telemetry or backend is started. The ESP-IDF 6.1.1 build passed;
-the 0x30100-byte image fits the existing 0x180000 factory partition and the
+the 0x30160-byte image fits the existing 0x180000 factory partition and the
 test partition table is byte-identical to production. It has not been flashed
 or physically tested.
 
