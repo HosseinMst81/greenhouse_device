@@ -347,12 +347,11 @@ The family V0.1 schematic is a useful **candidate reference**, not proof that
 the delivered board has the same PCB revision or TFT module. Its XPT2046 touch
 controller uses GPIO25 (SCLK), GPIO33 (CS), GPIO32 (MOSI), GPIO39 (MISO) and
 GPIO36 (IRQ). Candidate TFT wiring is GPIO14 (SCLK), GPIO13 (MOSI), GPIO12
-(MISO), GPIO15 (CS), GPIO2 (D/C), ESP32 reset net (panel reset) and GPIO21
-(backlight enable). The schematic does not identify the TFT controller IC;
-community documentation for the original board family reports ILI9341, while
-other closely named revisions/clones may have a different controller and
-initialization sequence. Do not hard-code ILI9341 or another panel driver until
-the actual display controller/revision is confirmed from the delivered unit.
+(MISO), GPIO15 (CS), GPIO2 (D/C), TFT reset tied to the ESP32 EN/reset net, and
+GPIO21 (backlight enable). ESP3D documents the original 2432S028R family TFT
+as ILI9341; the retailer marking is `ESP32-2432S028` without the `R` suffix,
+so ILI9341 is a strong family match but still provisional until the delivered
+unit is inspected.
 
 The family schematic also allocates GPIOs to the microSD interface (GPIO5,
 GPIO18, GPIO19, GPIO23), RGB LED (GPIO4, GPIO16, GPIO17), photoresistor
@@ -377,12 +376,25 @@ ESP32 U0TXD/U0RXD, so treat it as UART0/programming/debug serial rather than an
 independent free UART until continuity and the exact board connector are
 verified. Do not connect it to the existing greenhouse ESP32 yet.
 
-**Bring-up remains blocked** on delivered-board front/back photos or IC
-markings, confirmed TFT controller and PCB revision, confirmed touch IC,
-actual flash size, connector orientation/pin order and power/current limits,
-and the owner's choice of system topology (standalone replacement controller
-or second ESP32 HMI linked to the existing greenhouse controller). No driver,
-component, GPIO configuration, wiring or flash operation is authorized by this
-reference-only identification step.
+An isolated test application is implemented at
+`examples/hardware/esp32_2432s028_test/`. It uses `esp_lcd` with the ILI9341
+panel driver and XPT2046 touch driver, displays five color fields and a geometry
+pattern, and reports raw touch ADC coordinates over serial. It is standalone:
+no Wi-Fi, MQTT, telemetry or backend is started. The ESP-IDF 6.1.1 build passed;
+the 0x30100-byte image fits the existing 0x180000 factory partition and the
+test partition table is byte-identical to production. It has not been flashed
+or physically tested.
 
+The app uses the family pin candidates only as a provisional board profile.
+The TFT uses SPI3 on GPIO14/13/12 with CS15 and D/C2; touch uses SPI2 on
+GPIO25/32/39 with CS33 and polling (IRQ not required). The TFT reset is treated
+as tied to EN, so the app does not drive an extra reset GPIO. It allocates a
+small DMA-capable stripe buffer rather than a full-screen framebuffer.
+
+Do not flash until the delivered panel/controller and actual flash capacity
+are confirmed. The app requests the existing 4 MiB flash/partition layout; it
+does not modify the production sdkconfig, partition table, NVS or telemetry
+journal. No wiring or inter-controller connection has been performed. The
+owner still needs to choose whether the board is a standalone replacement
+controller or a second HMI node.
 References: [Nikushop product listing](https://nikushop.com/product/%d9%86%d9%85%d8%a7%db%8c%d8%b4%da%af%d8%b1-2-8-%d9%84%d9%85%d8%b3%db%8c-%d8%a8%d8%b1-%d9%be%d8%a7%db%8c%d9%87-esp32/), [ESP32-2432S028 family schematic](https://www.ardboard.com/downloads/ESP32_2432S028R_Schematics.pdf), [ESP3D board reference](https://www.esp3d.io/esp3d-tft/version_1x/hardware/esp32/sunton-28-2432/).
