@@ -34,5 +34,8 @@ typedef struct {
 /** Return the configured provider, or NULL when no provider is enabled. */
 const greenhouse_sensor_provider_t *greenhouse_sensor_provider_get(void);
 
+/** Return the physical AM2301 provider when it is selected in Kconfig. */
+const greenhouse_sensor_provider_t *greenhouse_am2301_sensor_provider_get(void);
+
 /** Validate the exact required metric set and finite, fresh, valid readings. */
 bool greenhouse_sensor_batch_is_complete_and_valid(const greenhouse_sensor_batch_t *batch);

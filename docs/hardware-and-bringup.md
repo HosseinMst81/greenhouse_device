@@ -13,7 +13,7 @@ module or development-board schematic.
 | Flash layout | `partitions.csv` defines NVS, PHY init, factory app and `telemetry` data partitions | Preserve the checked-in offsets and sizes unless deliberately migrating stored data. |
 | Network | Wi-Fi station configuration | Provide a reachable 2.4 GHz access point. |
 | Debug/programming | ESP-IDF serial flash and monitor workflow | Identify the board's USB/UART port from its documentation and the host OS. |
-| Sensors and bench output | No physical sensor driver or sensor pin map; optional GPIO output component is disabled by default | GPIO13 is a silicon-capable candidate only; confirm carrier-board routing and attached circuitry before enabling it. |
+| Sensors and bench output | AM2301/DHT21 driver uses the RMT receiver; optional GPIO output component is disabled by default | The local D4 profile assumes GPIO4; confirm the exact board's D4 label and pinout before treating that mapping as verified. |
 
 ## Read-only device probe
 
@@ -30,6 +30,36 @@ contains no electrical schematic, PCB layout, BOM, sensor model, or pinout.
 Confirm those items with the hardware owner before connecting external
 circuitry. Do not connect a sensor to a guessed GPIO or assume that a pin is
 5-V tolerant.
+
+## AM2301/DHT21 wiring and configuration
+
+The optional physical provider is implemented for the AM2301/DHT21 single-wire
+temperature/humidity sensor. It uses the ESP32 RMT peripheral to capture the
+microsecond pulse train and rejects incomplete frames, checksum errors and
+out-of-range values before a batch can reach the telemetry journal.
+
+The current local profile selects `GREENHOUSE_SENSOR_PROVIDER_PHYSICAL` and
+`GREENHOUSE_AM2301_DATA_GPIO=4`. This maps the board label `D4` to GPIO4, as on
+common ESP32 DevKit V1 layouts. The exact carrier-board model is not recorded in
+this repository, so confirm its pinout/silkscreen before relying on this mapping.
+
+| AM2301 connection | ESP32 connection | Requirement |
+| --- | --- | --- |
+| VCC | 3V3 | Use 3.3 V logic; do not pull DATA up to 5 V. |
+| GND | GND | Sensor and ESP32 must share ground. |
+| DATA | D4 / GPIO4 in the current profile | Open-drain, bidirectional data line. |
+
+Use an external 4.7–10 kΩ pull-up from DATA to 3.3 V when the sensor/module does
+not already contain one. The ESP32 internal pull-up is enabled as an assist, not
+as a substitute for the external pull-up on a typical cable/breadboard setup.
+The firmware default sampling period is 60 seconds, comfortably slower than the
+sensor's minimum inter-read interval. The sensor reports temperature and
+relative humidity only; this provider deliberately omits `co2_level`. A separate
+CO₂ sensor is required before that metric can be reported as measured data.
+
+The parser has host tests, but physical acceptance still requires a successful
+reading from the attached sensor on the target board and confirmation of the
+actual D4 pin mapping, supply voltage and pull-up wiring.
 
 ## Flash map
 

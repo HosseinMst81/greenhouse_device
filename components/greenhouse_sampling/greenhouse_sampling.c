@@ -6,6 +6,7 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "greenhouse_am2301.h"
 #include "greenhouse_sampling_schedule.h"
 #include "greenhouse_sensor_provider.h"
 #include "greenhouse_telemetry.h"
@@ -62,18 +63,28 @@ static void sampling_task(void *argument)
                      (unsigned int)cycle_number, esp_err_to_name(error));
         } else {
             const bool valid = greenhouse_sensor_batch_is_complete_and_valid(&batch);
-            ESP_LOGI(TAG,
-                     "Acquisition cycle=%u recordedAt=%s temp_ambient_1=%.2fC humidity_ambient_1=%.2f%% co2_level=%.0fppm validation=%s",
-                     (unsigned int)cycle_number, recorded_at,
-                     reading_value(&batch, "temp_ambient_1"),
-                     reading_value(&batch, "humidity_ambient_1"),
-                     reading_value(&batch, "co2_level"), valid ? "PASS" : "FAIL");
+            const double co2_ppm = reading_value(&batch, "co2_level");
+            if (isfinite(co2_ppm)) {
+                ESP_LOGI(TAG,
+                         "Acquisition cycle=%u recordedAt=%s temp_ambient_1=%.2fC humidity_ambient_1=%.2f%% co2_level=%.0fppm validation=%s",
+                         (unsigned int)cycle_number, recorded_at,
+                         reading_value(&batch, "temp_ambient_1"),
+                         reading_value(&batch, "humidity_ambient_1"), co2_ppm,
+                         valid ? "PASS" : "FAIL");
+            } else {
+                ESP_LOGI(TAG,
+                         "Acquisition cycle=%u recordedAt=%s temp_ambient_1=%.2fC humidity_ambient_1=%.2f%% co2_level=not-connected validation=%s",
+                         (unsigned int)cycle_number, recorded_at,
+                         reading_value(&batch, "temp_ambient_1"),
+                         reading_value(&batch, "humidity_ambient_1"),
+                         valid ? "PASS" : "FAIL");
+            }
             if (!valid) {
                 ESP_LOGW(TAG, "Acquisition cycle=%u skipped: required sensor batch is incomplete, stale, invalid or non-finite",
                          (unsigned int)cycle_number);
             } else {
                 greenhouse_telemetry_reading_t readings[3];
-                for (size_t index = 0; index < 3; ++index) {
+                for (size_t index = 0; index < batch.count; ++index) {
                     readings[index] = (greenhouse_telemetry_reading_t){
                         .metric = batch.readings[index].metric,
                         .value = batch.readings[index].value,
@@ -81,7 +92,7 @@ static void sampling_task(void *argument)
                 }
                 char message_id[37] = {0};
                 uint64_t record_id = 0;
-                error = greenhouse_telemetry_submit_batch(recorded_at, readings, 3,
+                error = greenhouse_telemetry_submit_batch(recorded_at, readings, batch.count,
                                                            message_id, &record_id);
                 if (error == ESP_OK) {
                     ESP_LOGI(TAG, "Acquisition cycle=%u durably persisted: provider=%s record_id=%llu messageId=%s",
@@ -106,12 +117,20 @@ esp_err_t greenhouse_sampling_start(void)
     const greenhouse_sensor_provider_t *provider = greenhouse_sensor_provider_get();
     if (provider == NULL) {
 #if CONFIG_GREENHOUSE_SENSOR_PROVIDER_PHYSICAL
-        ESP_LOGW(TAG, "Physical sensor provider selected but not implemented; periodic acquisition remains disabled");
+        ESP_LOGE(TAG, "Physical sensor provider selection is enabled but its implementation is unavailable");
 #else
         ESP_LOGW(TAG, "No sensor provider configured; periodic acquisition remains disabled");
 #endif
         return ESP_OK;
     }
+#if CONFIG_GREENHOUSE_SENSOR_PROVIDER_PHYSICAL
+    const esp_err_t sensor_init_error = greenhouse_am2301_init();
+    if (sensor_init_error != ESP_OK) {
+        ESP_LOGE(TAG, "AM2301 physical provider initialization failed: %s (0x%x)",
+                 esp_err_to_name(sensor_init_error), (unsigned int)sensor_init_error);
+        return sensor_init_error;
+    }
+#endif
     if (xTaskCreate(sampling_task, "telemetry_sample", 4096, (void *)provider,
                     4, &s_sampling_task) != pdPASS) {
         s_sampling_task = NULL;

@@ -15,12 +15,19 @@ recorded at the end; power-loss and physical sensor tests remain open.
 | ESP-IDF | 6.1.1 |
 | Firmware image | `build/greenhouse_device.bin`, build commit recorded with each test |
 | Carrier-board model/revision | Unknown; confirm from the physical board label/schematic |
-| Sensors and wiring | Unknown; no physical sensor driver or sensor GPIO assignment is present |
+| Sensor reported by operator | AM2301/DHT21; DATA reported connected to board label D4 |
+| Configured sensor GPIO | GPIO4 (assumes the common ESP32 DevKit D4-to-GPIO4 mapping; board model/pinout not confirmed) |
 | Optional GPIO output | Disabled by default; GPIO13 candidate pending carrier-board and indicator-circuit verification |
 
 The chip and Flash probes were read-only. They did not flash firmware or verify
 the physical sensors. Re-discover the serial port before every session; the path
 can change when the board is reconnected.
+
+The firmware now includes an AM2301/DHT21 RMT driver. The current local ignored
+profile selects the physical provider, GPIO4, 60-second sampling, verified TLS
+to `10.51.7.113:8883`, Backend liveness at `10.51.7.113:3001`, and leaves the
+GPIO output bench and commissioning-only validation exchange disabled. The
+actual board label mapping and sensor supply/pull-up still need to be confirmed.
 
 ## 1. Build and host checks
 
@@ -114,16 +121,18 @@ Confirm these milestones in the serial output:
    in this test, the firmware logs that validation is skipped.
 6. The telemetry task subscribes to `devices/{deviceId}/ack` at QoS 1 and logs
    `Backend ACK subscription is active after successful SUBACK`.
-7. The firmware logs `SYNTHETIC_DEVELOPMENT`, the effective interval, and the
-   compiled interval marker. The first acquisition must occur after one full
-   interval. Each sample log must show all three metric values and
-   `validation=PASS`, followed by a Flash-persisted record ID and message ID.
+7. The firmware logs `Physical sensor provider=AM2301_DHT21_PHYSICAL`, the
+   effective interval, and the compiled interval marker. The first acquisition
+   occurs after one full interval. Each successful sample must show finite
+   `temp_ambient_1` and `humidity_ambient_1` values, `co2_level=not-connected`,
+   `validation=PASS`, and then a Flash-persisted record ID and message ID.
 
-The production configuration keeps the no-provider selection. These development
-tests use synthetic measurements only; they do not claim physical sensor
-acquisition. A future physical provider must supply the complete required metric
-set and report unavailable, invalid and stale readings explicitly. Only complete
-valid batches are submitted through `greenhouse_telemetry_submit_batch()`.
+The production Kconfig default remains no provider, while the current local
+profile opts into the physical AM2301. A valid AM2301 cycle contains two readings
+(temperature and humidity); it deliberately omits CO₂. A separate CO₂ sensor is
+needed before that metric can be reported. Missing, invalid, stale, non-finite or
+checksum-failed readings must never be recorded as valid. Only complete valid
+batches are submitted through `greenhouse_telemetry_submit_batch()`.
 
 ## 5. Verify Backend persistence and terminal ACK
 
@@ -192,11 +201,19 @@ new-bank header, snapshot events and new-bank commit.
 
 ## 7. Sensor acceptance
 
-This phase is blocked until the actual sensors and wiring are identified. Record
-the manufacturer/model, supply voltage, bus, GPIO assignments, pull-ups,
-measurement range, accuracy, resolution, response time and calibration method.
-The required baseline is temperature, relative humidity and actual NDIR CO₂.
-VOC-derived eCO₂ is not accepted as actual CO₂ concentration.
+The operator identified the temperature/humidity sensor as AM2301/DHT21 and
+reported its DATA wire connected to the board label D4. The current local
+profile provisionally maps D4 to GPIO4; the exact carrier-board model/pinout is
+not yet confirmed. During the 2026-12-25 live run, GPIO4 read high while idle,
+but the RMT receiver returned one zero-duration symbol and no valid AM2301
+frame. The sampler rejected the cycle and did not enqueue fake or partial data.
+
+Before accepting another run, record the board manufacturer/model and exact D4
+mapping, confirm sensor VCC, common GND, and a DATA pull-up to 3.3 V (typically
+4.7–10 kΩ unless the module already includes one). Do not pull DATA up to 5 V.
+Record the sensor measurement range, accuracy, resolution, response time and
+calibration method. The AM2301 provides temperature and relative humidity only;
+the baseline CO₂ metric still requires a separate actual NDIR CO₂ sensor.
 
 For each sensor, compare at least three stable readings against a calibrated
 reference instrument over its intended operating range. Disconnect or fault the

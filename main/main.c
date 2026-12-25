@@ -1,5 +1,7 @@
 #include "esp_log.h"
 #include "esp_app_desc.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 #include "greenhouse_http.h"
 #include "greenhouse_mqtt.h"
@@ -11,6 +13,25 @@
 #include "greenhouse_gpio_output.h"
 
 static const char *TAG = "GREENHOUSE_MAIN";
+
+#if CONFIG_GREENHOUSE_MQTT_RUN_COMMISSIONING_VALIDATION
+static esp_err_t wait_for_trusted_utc(uint32_t timeout_ms)
+{
+    const TickType_t started_at = xTaskGetTickCount();
+    const TickType_t timeout_ticks = pdMS_TO_TICKS(timeout_ms);
+
+    for (;;) {
+        uint64_t trusted_utc_ms = 0;
+        const esp_err_t error = greenhouse_time_get_trusted_utc_milliseconds(&trusted_utc_ms);
+        if (error == ESP_OK && trusted_utc_ms > 0U) return ESP_OK;
+
+        if ((TickType_t)(xTaskGetTickCount() - started_at) >= timeout_ticks) {
+            return ESP_ERR_TIMEOUT;
+        }
+        vTaskDelay(pdMS_TO_TICKS(250));
+    }
+}
+#endif
 
 void app_main(void)
 {
@@ -59,7 +80,7 @@ void app_main(void)
         }
     }
 
-    if (time_error == ESP_OK && wifi_error == ESP_OK) {
+    if (wifi_error == ESP_OK) {
         const esp_err_t health_error = greenhouse_http_get("/livez");
         if (health_error != ESP_OK) {
             ESP_LOGE(TAG, "Backend health check failed: %s (0x%x)",
@@ -73,17 +94,29 @@ void app_main(void)
         CONFIG_GREENHOUSE_MQTT_CONNECT_TIMEOUT_MS);
     if (connection_error == ESP_OK) {
         ESP_LOGI(TAG, "Initial MQTT connection established");
-        if (time_error == ESP_OK) {
 #if CONFIG_GREENHOUSE_MQTT_RUN_COMMISSIONING_VALIDATION
+        esp_err_t trusted_time_error = time_error;
+        if (trusted_time_error != ESP_OK) {
+            const uint32_t validation_time_wait_ms =
+                (uint32_t)CONFIG_GREENHOUSE_TIME_SYNC_TIMEOUT_MS * 2U + 5000U;
+            ESP_LOGI(TAG, "Waiting up to %lu ms for background SNTP recovery before commissioning validation",
+                     (unsigned long)validation_time_wait_ms);
+            trusted_time_error = wait_for_trusted_utc(validation_time_wait_ms);
+        }
+
+        if (trusted_time_error == ESP_OK) {
             const esp_err_t validation_error = greenhouse_validation_run();
             if (validation_error != ESP_OK) {
                 ESP_LOGW(TAG, "Initial commissioning validation did not complete: %s (0x%x); durable queue remains active",
                          esp_err_to_name(validation_error), (unsigned int)validation_error);
             }
-#else
-            ESP_LOGI(TAG, "Commissioning validation skipped: operational Device credential selected");
-#endif
+        } else {
+            ESP_LOGW(TAG, "Commissioning validation remains pending because trusted UTC is unavailable: %s (0x%x)",
+                     esp_err_to_name(trusted_time_error), (unsigned int)trusted_time_error);
         }
+#else
+        ESP_LOGI(TAG, "Commissioning validation disabled by build configuration");
+#endif
     } else {
         ESP_LOGW(TAG, "Initial MQTT connection unavailable: %s (0x%x); telemetry will queue locally and retry",
                  esp_err_to_name(connection_error), (unsigned int)connection_error);
@@ -108,7 +141,7 @@ void app_main(void)
 #if CONFIG_GREENHOUSE_TELEMETRY_ENABLE_SIMULATED_SENSORS
              "synthetic-development"
 #elif CONFIG_GREENHOUSE_SENSOR_PROVIDER_PHYSICAL
-             "physical-reserved-not-implemented"
+             "physical-am2301-dht21"
 #else
              "none"
 #endif

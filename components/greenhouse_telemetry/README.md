@@ -38,8 +38,9 @@ These helper values are not sensor measurements. The periodic development
 provider is separate and remains disabled unless
 `GREENHOUSE_TELEMETRY_ENABLE_SIMULATED_SENSORS` is explicitly enabled. It emits
 bounded gradual values (21–23 °C, 88–92% humidity and 800–1200 ppm CO₂), not the
-fixed values in the isolated helper. Physical sensor providers must use the
-public submission path after returning and validating a complete batch.
+fixed values in the isolated helper. The physical AM2301/DHT21 provider uses
+the public submission path with a validated two-reading temperature and
+humidity batch; it does not emit a CO₂ reading.
 
 ## Packet and queue limits
 

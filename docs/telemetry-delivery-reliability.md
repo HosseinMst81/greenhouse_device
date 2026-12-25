@@ -196,21 +196,25 @@ interval; it never emits catch-up samples. The task does not inspect MQTT
 connectivity and ends each cycle after the durable submission API returns.
 
 The provider interface returns one batch with explicit per-reading states:
-valid, unavailable, invalid, or stale. The sampler accepts exactly one finite,
-valid reading for each of `temp_ambient_1`, `humidity_ambient_1`, and `co2_level`.
-Any missing, duplicate, stale, invalid, non-finite, or unavailable reading
-rejects the whole cycle. The sample's trusted UTC timestamp is captured after
-provider acquisition, and trusted time is checked again before serialization.
-If trusted UTC is unavailable, the cycle is skipped.
+valid, unavailable, invalid, or stale. Every batch must contain exactly one
+finite, valid temperature (`temp_ambient_1`) and humidity
+(`humidity_ambient_1`) reading; one CO₂ reading (`co2_level`) is optional. The
+AM2301/DHT21 provider therefore submits a valid two-reading batch and does not
+fabricate CO₂. Unknown, duplicate, stale, invalid, non-finite or unavailable
+readings reject the whole cycle. The sample's trusted UTC timestamp is captured
+after provider acquisition, and trusted time is checked again before
+serialization. If trusted UTC is unavailable, the cycle is skipped.
 
-No physical sensor driver or board pin assignment exists in this repository.
 The Kconfig provider choice defaults to `GREENHOUSE_SENSOR_PROVIDER_NONE`.
 `CONFIG_GREENHOUSE_TELEMETRY_ENABLE_SIMULATED_SENSORS` explicitly selects the
 development-only synthetic provider. It produces complete three-reading batches
 with bounded gradual variation (temperature 21–23 °C, humidity 88–92%, CO₂
 800–1200 ppm) and logs `SYNTHETIC_DEVELOPMENT`; these values are never physical
-sensor evidence. The physical provider choice is reserved but has no driver
-implementation yet. `scripts/configure-telemetry-profile.sh 15` and `... 60`
+sensor evidence. The physical AM2301/DHT21 provider captures and validates the
+sensor's 40-bit pulse frame with the ESP32 RMT peripheral, then submits only
+temperature and humidity. Its configurable DATA GPIO defaults to GPIO4; the
+actual board's D4-to-GPIO4 mapping and electrical installation must still be
+verified on hardware. `scripts/configure-telemetry-profile.sh 15` and `... 60`
 create local ignored profile configs, preserve the current provisioned Device
 configuration, explicitly enable synthetic readings and build the selected
 interval without source edits.
@@ -367,8 +371,10 @@ The `greenhouse_telemetry_send_test_batch()` helper remains an isolated manual
 demo and is not used by the automatic sampler. Periodic synthetic sampling is
 available only when `CONFIG_GREENHOUSE_TELEMETRY_ENABLE_SIMULATED_SENSORS` is
 explicitly enabled in a development profile. Normal production configuration
-keeps the no-provider choice. There is no physical sensor acquisition driver,
-calibration path, or sensor GPIO/I²C/SPI assignment in this repository yet.
+keeps the no-provider choice. The optional physical provider currently supports
+AM2301/DHT21 temperature and humidity on a configurable GPIO. The driver does
+not provide calibration or CO₂ acquisition; electrical installation and the
+board-specific GPIO mapping require target-board acceptance.
 The separate optional GPIO output bench component is disabled by default and
 does not participate in sampling or telemetry.
 
