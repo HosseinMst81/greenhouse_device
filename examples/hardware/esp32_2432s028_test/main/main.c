@@ -44,6 +44,7 @@ static const char *TAG = "CYD_TEST";
 static esp_lcd_panel_handle_t s_panel;
 static uint16_t *s_frame;
 static int s_frame_y;
+static bool s_touch_was_pressed;
 
 static void frame_clear(uint16_t color)
 {
@@ -301,10 +302,12 @@ void app_main(void)
                 ESP_LOGE(TAG, "Touch coordinate retrieval failed: %s (0x%x)",
                          esp_err_to_name(error), (unsigned)error);
             } else if (count > 0) {
+                s_touch_was_pressed = true;
                 ESP_LOGI(TAG, "TOUCH pressed x=%u y=%u strength=%u",
                          point.x, point.y, point.strength);
-            } else {
-                ESP_LOGD(TAG, "TOUCH released");
+            } else if (s_touch_was_pressed) {
+                s_touch_was_pressed = false;
+                ESP_LOGI(TAG, "TOUCH released");
             }
         }
         vTaskDelay(pdMS_TO_TICKS(50));
