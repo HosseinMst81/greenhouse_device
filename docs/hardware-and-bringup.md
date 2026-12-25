@@ -333,3 +333,56 @@ Complete this record for each board revision used for development or release:
 Do not mark hardware acceptance complete based on a successful host test or
 firmware compilation. The target board must be exercised with the actual
 partition layout, network, broker credentials and power conditions.
+
+## ESP32-2432S028 2.8-inch touchscreen board
+
+The selected Nikushop product photos identify the PCB family as
+`ESP32-2432S028`. It is a complete ESP32 board with an integrated 2.8-inch
+resistive TFT, CH340C USB-to-UART bridge and microSD socket; it is not a passive
+TFT for the existing greenhouse controller. The vendor listing describes a
+240 × 320 panel. Treat these as product-listing/photo facts until the delivered
+unit is inspected.
+
+The family V0.1 schematic is a useful **candidate reference**, not proof that
+the delivered board has the same PCB revision or TFT module. Its XPT2046 touch
+controller uses GPIO25 (SCLK), GPIO33 (CS), GPIO32 (MOSI), GPIO39 (MISO) and
+GPIO36 (IRQ). Candidate TFT wiring is GPIO14 (SCLK), GPIO13 (MOSI), GPIO12
+(MISO), GPIO15 (CS), GPIO2 (D/C), ESP32 reset net (panel reset) and GPIO21
+(backlight enable). The schematic does not identify the TFT controller IC;
+community documentation for the original board family reports ILI9341, while
+other closely named revisions/clones may have a different controller and
+initialization sequence. Do not hard-code ILI9341 or another panel driver until
+the actual display controller/revision is confirmed from the delivered unit.
+
+The family schematic also allocates GPIOs to the microSD interface (GPIO5,
+GPIO18, GPIO19, GPIO23), RGB LED (GPIO4, GPIO16, GPIO17), photoresistor
+(GPIO34), audio amplifier (GPIO26), and exposed connector signals (GPIO21,
+GPIO22, GPIO35, GPIO27). GPIO35 is input-only. These are not spare pins simply
+because they are exposed on a header. In particular, the existing greenhouse
+firmware's AM2301 GPIO4 and candidate DS18B20 GPIO32 assignments belong to the
+other ESP32 board; they must not be transferred to this board without a
+board-specific resource plan. The touchscreen itself already consumes GPIO32.
+
+The family schematic shows a 25Q32 flash device (32 Mbit / 4 MiB), whereas the
+retailer listing claims 32 MB. Confirm the fitted flash marking/capacity on the
+actual board; do not change the greenhouse project's partition table or
+sdkconfig based on the retailer claim. The schematic shows 5 V input and
+separate AMS1117-3.3 regulators for the ESP32 and TFT, but actual board power
+and current capability must be checked against the shipped revision before
+sharing a supply. Use 3.3 V logic only; never connect 5 V signals to ESP32 GPIO.
+
+The family schematic shows a 4-pin power/serial connector labelled VIN, TXD2,
+RXD2 and GND. The same schematic routes TXD2/RXD2 through 100-ohm resistors to
+ESP32 U0TXD/U0RXD, so treat it as UART0/programming/debug serial rather than an
+independent free UART until continuity and the exact board connector are
+verified. Do not connect it to the existing greenhouse ESP32 yet.
+
+**Bring-up remains blocked** on delivered-board front/back photos or IC
+markings, confirmed TFT controller and PCB revision, confirmed touch IC,
+actual flash size, connector orientation/pin order and power/current limits,
+and the owner's choice of system topology (standalone replacement controller
+or second ESP32 HMI linked to the existing greenhouse controller). No driver,
+component, GPIO configuration, wiring or flash operation is authorized by this
+reference-only identification step.
+
+References: [Nikushop product listing](https://nikushop.com/product/%d9%86%d9%85%d8%a7%db%8c%d8%b4%da%af%d8%b1-2-8-%d9%84%d9%85%d8%b3%db%8c-%d8%a8%d8%b1-%d9%be%d8%a7%db%8c%d9%87-esp32/), [ESP32-2432S028 family schematic](https://www.ardboard.com/downloads/ESP32_2432S028R_Schematics.pdf), [ESP3D board reference](https://www.esp3d.io/esp3d-tft/version_1x/hardware/esp32/sunton-28-2432/).
