@@ -23,13 +23,14 @@ have not been confirmed are called out explicitly rather than guessed.
 | Transport | MQTT 3.1.1, QoS 1, TLS and certificate verification enabled by default |
 | Identity | Backend-provisioned Device UUID and Device API key |
 | Telemetry | Backend Protocol v2, UUIDv4 packet identity, persistent local journal, periodic sampling task, background delivery and terminal ACK handling |
-| Sensors and GPIO | AM2301/DHT21 physical driver available; configured D4-to-GPIO4 mapping is a board assumption until its exact pinout is confirmed; optional GPIO output bench is disabled |
-| Hardware acceptance | Earlier synthetic telemetry runs are verified; AM2301 target-board readings, electrical integration and power-loss acceptance remain open |
+| Sensors and GPIO | AM2301/DHT21 is initially physically tested on GPIO4; reusable DS18B20 driver and standalone test app are build-verified for GPIO32, with physical testing blocked pending the required 4.7 kΩ pull-up and carrier-board pin confirmation; optional GPIO output is disabled by default |
+| Hardware acceptance | AM2301 initial two-reading integration passed; extended stability remains open. DS18B20 has not been physically tested and is blocked pending its external pull-up resistor. |
 
 The repository does not identify the exact ESP32 module/development-board model,
-revision, antenna arrangement, power supply, or connector pinout. The local
-AM2301 profile maps the user's D4 label to GPIO4, as on common ESP32 DevKit V1
-boards; verify that mapping against the actual board silkscreen/vendor pinout.
+revision, antenna arrangement, power supply, or full connector pinout. The owner
+has physically connected AM2301 DATA to GPIO4 (board label D4) and supplied two
+valid readings. Confirm any other connector mapping, including the selected
+DS18B20 GPIO32 candidate, against the actual board silkscreen/vendor pinout.
 Do not infer the carrier-board mapping from the ESP32 chip family alone.
 
 ## System workflow
@@ -93,9 +94,12 @@ Backend ACKs using the immutable UUIDv4 `messageId` stored with each packet.
 | `components/greenhouse_validation/` | Backend connectivity validation message and session transition |
 | `components/greenhouse_telemetry/` | Packet validation, durable queue, journal and delivery task |
 | `components/greenhouse_sampling/` | Periodic scheduler, sensor-provider interface and opt-in simulator |
+| `components/greenhouse_ds18b20/` | Reusable RMT-backed 1-Wire DS18B20 substrate-temperature driver |
 | `components/greenhouse_gpio_output/` | Disabled-by-default GPIO output abstraction and bounded local indicator test |
+| `examples/hardware/ds18b20_test/` | Standalone DS18B20 serial hardware-test application |
 | `docs/commissioning.md` | Backend provisioning and commissioning workflow |
 | `docs/hardware-and-bringup.md` | Hardware facts, bench setup and first-flash procedure |
+| `docs/hardware/ds18b20-substrate-temperature.md` | DS18B20 wiring, standalone test, safe flashing and acceptance guide |
 | `docs/telemetry-delivery-reliability.md` | Queue format, delivery semantics, recovery and limitations |
 | `docs/physical-acceptance-runbook.md` | Repeatable physical, Backend and fault-injection acceptance procedure |
 | `docs/acceptance-evidence.md` | Requirement-to-evidence matrix and final acceptance gates |

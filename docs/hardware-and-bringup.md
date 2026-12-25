@@ -13,7 +13,7 @@ module or development-board schematic.
 | Flash layout | `partitions.csv` defines NVS, PHY init, factory app and `telemetry` data partitions | Preserve the checked-in offsets and sizes unless deliberately migrating stored data. |
 | Network | Wi-Fi station configuration | Provide a reachable 2.4 GHz access point. |
 | Debug/programming | ESP-IDF serial flash and monitor workflow | Identify the board's USB/UART port from its documentation and the host OS. |
-| Sensors and bench output | AM2301/DHT21 driver uses the RMT receiver; optional GPIO output component is disabled by default | The local D4 profile assumes GPIO4; confirm the exact board's D4 label and pinout before treating that mapping as verified. |
+| Sensors and bench output | AM2301/DHT21 physical provider is initially hardware-tested; DS18B20 has an isolated RMT/1-Wire test app; optional GPIO output component defaults disabled | AM2301 DATA is owner-confirmed on GPIO4/D4. DS18B20 candidate is GPIO32, subject to confirming that pin is exposed and unused on the exact carrier board. |
 
 ## Read-only device probe
 
@@ -57,9 +57,88 @@ sensor's minimum inter-read interval. The sensor reports temperature and
 relative humidity only; this provider deliberately omits `co2_level`. A separate
 CO₂ sensor is required before that metric can be reported as measured data.
 
-The parser has host tests, but physical acceptance still requires a successful
-reading from the attached sensor on the target board and confirmation of the
-actual D4 pin mapping, supply voltage and pull-up wiring.
+The hardware owner has confirmed two valid physical readings on GPIO4 with
+3.3 V power: 21.90 °C / 27.30 % RH and 21.80 °C / 27.50 % RH. Both readings
+were persisted to the durable journal, received MQTT PUBACK and backend terminal
+`DONE`, and were retired from the journal. This passes the initial physical
+integration test; extended stability and independent accuracy validation remain
+open. GPIO4 is reserved for AM2301.
+
+## DS18B20 substrate-temperature sensor
+
+The reusable driver is `components/greenhouse_ds18b20/`; its independent
+serial-only test application is `examples/hardware/ds18b20_test/`. It uses
+Espressif's RMT-backed `onewire_bus` and DS18B20 device components, enumerates
+ROM addresses, validates the sensor scratchpad through the maintained driver,
+and prints individual valid/error states. The test application does not start
+Wi-Fi, MQTT, telemetry or backend communication.
+
+GPIO32 is the selected candidate: it is an output-capable, non-strapping GPIO on
+the classic ESP32 and is not assigned by another firmware component. The exact
+carrier board is not identified in this repository, so first verify GPIO32 is
+actually exposed on the board and is not used by attached circuitry. Do not
+reuse GPIO4 (AM2301) or GPIO13 (the local GPIO output bench configuration).
+
+Use normal three-wire power, not parasitic mode:
+
+| DS18B20 signal | ESP32 connection | Requirement |
+| --- | --- | --- |
+| Red wire (VDD) | 3V3 | Use 3.3 V supply and logic. |
+| Black wire (GND) | GND | Common ground with ESP32. |
+| Yellow wire (DQ / DATA) | GPIO32 | 1-Wire data line. |
+| External pull-up | DQ to 3V3 | Required 4.7 kΩ resistor: one terminal to DATA, the other to 3V3. |
+
+The owner currently does not have the required 4.7 kΩ resistor. The physical
+test is therefore `BLOCKED_PENDING_PULLUP_RESISTOR`; do not power the sensor or
+run a physical test until the resistor is installed. Confirm the actual sensor
+package/module pinout against its markings or datasheet before applying power.
+Never pull DQ up to 5 V. The standalone test repeatedly discovers ROM addresses
+and prints temperature or a per-device error every five seconds. A successful
+build is `BUILD_VERIFIED`, not `HARDWARE_TEST_PASSED`. For the complete
+implementation/API summary, GPIO audit, safe app-only flash/restore procedure
+and physical acceptance record, see
+[DS18B20 substrate-temperature bring-up](hardware/ds18b20-substrate-temperature.md).
+
+### Build and non-erasing hardware test
+
+From the repository root, with ESP-IDF 6.1.1 activated:
+
+```bash
+cd examples/hardware/ds18b20_test
+idf.py set-target esp32
+idf.py build
+```
+
+The example uses the checked-in `partitions.csv` geometry so its factory app
+image is linked for offset `0x10000`. After confirming GPIO32 exposure and
+obtaining and installing the required 4.7 kΩ pull-up, flash **only** the
+application image. Until then, build the application only; do not connect or
+power the DS18B20 and do not start its serial test:
+
+```bash
+python -m esptool --chip esp32 --port /dev/cu.usbserial-XXXX --baud 460800 \
+  write-flash 0x10000 build/ds18b20_hardware_test.bin
+idf.py -p /dev/cu.usbserial-XXXX monitor
+```
+
+This command intentionally writes only the factory application image. Do not
+run `idf.py erase-flash`, `erase_region`, or a full-flash operation. It does not
+rewrite NVS (`0x9000`), PHY init (`0xF000`), or the telemetry journal
+(`0x190000`–`0x3FFFFF`). The test image occupies only the factory app region
+beginning at `0x10000`; the generated image is 175,120 bytes. The bootloader at
+`0x1000`, partition table at `0x8000`, NVS, PHY init and telemetry partition are
+left untouched. To restore production, return to the repository root, build
+the production project, then write only its application image:
+
+```bash
+cd ../../..
+idf.py build
+python -m esptool --chip esp32 --port /dev/cu.usbserial-XXXX --baud 460800 \
+  write-flash 0x10000 build/greenhouse_device.bin
+```
+
+The owner must review serial evidence before Phase 2 can be marked
+`HARDWARE_TEST_PASSED` or Phase 3 begins.
 
 ## Flash map
 

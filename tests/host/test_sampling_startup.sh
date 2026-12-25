@@ -27,6 +27,6 @@ grep -q 'config GREENHOUSE_TELEMETRY_ENABLE_SIMULATED_SENSORS' "$kconfig_file"
 grep -q 'config GREENHOUSE_MQTT_RUN_COMMISSIONING_VALIDATION' "$mqtt_kconfig_file"
 grep -q 'default n' "$mqtt_kconfig_file"
 grep -q '#if CONFIG_GREENHOUSE_MQTT_RUN_COMMISSIONING_VALIDATION' "$main_file"
-grep -q 'Commissioning validation skipped: operational Device credential selected' "$main_file"
+grep -q 'Commissioning validation disabled by build configuration' "$main_file"
 
 echo 'PASS: automatic sampling is wired into startup, waits before first acquisition, uses configured monotonic scheduling, and leaves production provider selection safe'
