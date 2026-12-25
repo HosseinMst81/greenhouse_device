@@ -1,0 +1,12 @@
+menu "Greenhouse DS18B20"
+
+    config GREENHOUSE_DS18B20_DATA_GPIO
+        int "DS18B20 1-Wire DATA GPIO"
+        range 0 33
+        default 32
+        help
+            GPIO for the substrate-temperature DS18B20 1-Wire bus. GPIO32 is
+            the currently audited candidate on the classic ESP32. Confirm that
+            it is exposed and unused on the exact carrier board before wiring.
+
+endmenu
