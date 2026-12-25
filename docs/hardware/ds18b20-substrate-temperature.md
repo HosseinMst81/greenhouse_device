@@ -1,8 +1,8 @@
 # DS18B20 Substrate-Temperature Bring-up
 
-**Phase:** DS18B20 substrate-temperature sensing  
-**Firmware target:** Classic ESP32 (`CONFIG_IDF_TARGET=esp32`)  
-**Framework:** ESP-IDF 6.1.1  
+**Phase:** DS18B20 substrate-temperature sensing
+**Firmware target:** Classic ESP32 (`CONFIG_IDF_TARGET=esp32`)
+**Framework:** ESP-IDF 6.1.1
 **Status:** `BUILD_VERIFIED` · `BLOCKED_PENDING_PULLUP_RESISTOR`
 
 This document is the focused implementation, wiring, test and acceptance guide
