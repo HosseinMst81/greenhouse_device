@@ -28,7 +28,7 @@ integration.
 | 1 | AM2301 / DHT21 | INITIAL PHYSICAL TEST PASSED; EXTENDED ACCEPTANCE PENDING | Owner-reported two consecutive physical readings on GPIO4 were valid and traversed the durable journal, MQTT PUBACK, backend terminal `DONE` ACK and committed journal retirement. Extended stability, independent accuracy and production readiness are not established. |
 | 2 | DS18B20 | BUILD_VERIFIED; BLOCKED_PENDING_PULLUP_RESISTOR | Reusable RMT-backed 1-Wire/DS18B20 component and isolated serial test app use the same driver. Production and test-app builds pass on ESP-IDF 6.1.1; the final test image is 175,120 bytes (`0x2AC10`) and its partition table is byte-identical to production. GPIO32 is the firmware-audited candidate; board connector exposure still needs owner confirmation. Physical testing is blocked because the required external 4.7 kΩ pull-up resistor is not currently available. |
 | 3 | Substrate moisture sensor | NOT_STARTED | Exact sensor model and electrical interface required. |
-| 4 | ESP32-2432S028 touchscreen board | SOFTWARE_TEST_APP_BUILD_VERIFIED; PHYSICAL_TEST_PENDING | Nikushop product photos identify the ESP32-2432S028 family. Family documentation supports ILI9341 TFT + XPT2046 touch and candidate GPIOs. Isolated ESP-IDF 6.1.1 serial test app builds; 0x30100-byte image fits the existing factory partition and its partition table is byte-identical to production. Delivered-board revision/controller and physical rendering/touch remain unverified. |
+| 4 | ESP32-2432S028 touchscreen board | SOFTWARE_TEST_APP_BUILD_VERIFIED; PHYSICAL_TEST_PENDING | Nikushop product photos identify the ESP32-2432S028 family. Family documentation supports ILI9341 TFT + XPT2046 touch and candidate GPIOs. Isolated ESP-IDF 6.1.1 serial test app builds; 0x30160-byte image fits the existing factory partition and its partition table is byte-identical to production. Delivered-board revision/controller and physical rendering/touch remain unverified. |
 | 5 | Four-channel relay module | NOT_STARTED | Exact board electrical specifications required. |
 | 6 | SIM800C | NOT_STARTED | Power supply and UART/logic-level validation required. |
 | 7 | LM2596 | NOT_STARTED | Exact module and measured output requirements required. |
@@ -189,7 +189,7 @@ An isolated test project now exists at
 It renders red/green/blue/white/black fields, geometry and text, then polls
 XPT2046 and logs averaged raw 12-bit coordinates over UART0. It does not start
 Wi-Fi, MQTT, telemetry, backend or production application services. The
-standalone build passed on ESP-IDF 6.1.1; image size is `0x30100` bytes
+standalone build passed on ESP-IDF 6.1.1; image size is `0x30160` bytes
 (87% of the existing `0x180000` factory partition remains free). Its generated
 partition table is byte-identical to the production build. This is compile and
 layout evidence only; no board has been flashed or physically tested.
