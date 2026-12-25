@@ -11,8 +11,8 @@ integration.
   flash; the exact carrier-board model and pinout are not recorded.
 - Framework lock: ESP-IDF 6.1.1 (`dependencies.lock`). The production firmware
   build and host tests passed on 2026-12-25; the image was flashed to the ESP32.
-- Git baseline for the 2026-12-25 implementation: `origin/main` at `5b6f129`.
-  The implementation is on `feat/am2301-physical-sensor`; it is not yet merged.
+- Current implementation checkout: `feat/am2301-physical-sensor` at
+  `e076339`. The AM2301 implementation has since been merged into `main`.
 - Host verification: `tests/host/run.sh` passes, including AM2301 pulse-frame,
   checksum and signed-temperature cases.
 - Live integration: Wi-Fi, SNTP recovery, HTTP liveness, verified TLS, MQTT
@@ -25,8 +25,8 @@ integration.
 | Phase | Component | State | Acceptance evidence |
 | --- | --- | --- | --- |
 | 0 | Repository audit and architecture | IMPLEMENTED | Architecture and safety assessment recorded in this document and the hardware bring-up guide. |
-| 1 | AM2301 / DHT21 | IMPLEMENTED; HARDWARE ACCEPTANCE BLOCKED | RMT driver, 40-bit decoder, checksum validation and two-reading provider are implemented, host-tested, target-built and flashed. The live GPIO4 capture returned no valid response frame. Confirm the exact board D4 mapping and electrical installation before acceptance. |
-| 2 | DS18B20 | NOT_STARTED | Wait for Phase 1 owner acceptance. |
+| 1 | AM2301 / DHT21 | INITIAL PHYSICAL TEST PASSED; EXTENDED ACCEPTANCE PENDING | Owner-reported two consecutive physical readings on GPIO4 were valid and traversed the durable journal, MQTT PUBACK, backend terminal `DONE` ACK and committed journal retirement. Extended stability, independent accuracy and production readiness are not established. |
+| 2 | DS18B20 | BUILD_VERIFIED; BLOCKED_PENDING_PULLUP_RESISTOR | Reusable RMT-backed 1-Wire/DS18B20 component and isolated serial test app use the same driver. Production and test-app builds pass on ESP-IDF 6.1.1; the final test image is 175,120 bytes (`0x2AC10`) and its partition table is byte-identical to production. GPIO32 is the firmware-audited candidate; board connector exposure still needs owner confirmation. Physical testing is blocked because the required external 4.7 kΩ pull-up resistor is not currently available. |
 | 3 | Substrate moisture sensor | NOT_STARTED | Exact sensor model and electrical interface required. |
 | 4 | 2.8-inch touchscreen | NOT_STARTED | Exact board, display controller and touch controller required. |
 | 5 | Four-channel relay module | NOT_STARTED | Exact board electrical specifications required. |
@@ -54,8 +54,9 @@ integration.
 
 | Signal | Current/proposed GPIO | Assessment |
 | --- | ---: | --- |
-| AM2301 DATA | GPIO4 (provisional mapping for board label D4) | GPIO4 is a usable bidirectional GPIO on the classic ESP32 and is not one of its strapping pins. The mapping from the board's D4 label to GPIO4 remains board-specific and must be confirmed against the exact carrier-board pinout. The live test observed idle-high but no response pulses. |
-| GPIO output bench | GPIO13 default, disabled | No current runtime claim while disabled. GPIO13 is a candidate only; check carrier-board wiring before enabling. |
+| AM2301 DATA | GPIO4 (owner-confirmed D4 connection) | GPIO4 is a usable bidirectional GPIO on the classic ESP32 and is not one of its strapping pins. The owner physically connected AM2301 DATA to this pin and supplied two valid readings. The carrier-board model is still not recorded. |
+| DS18B20 1-Wire DATA | GPIO32 (selected candidate) | Bidirectional, output-capable, not a classic ESP32 strapping/UART0/SPI-flash pin, and not claimed by the repository's firmware components. The carrier-board exposure and any external board wiring remain to be confirmed. |
+| GPIO output bench | GPIO13 default | The repository default is disabled, but the current ignored local `sdkconfig` enables its bounded five-cycle test. Treat GPIO13 as occupied during that local profile; do not attach an actuator. |
 | UART0 | GPIO1 TX / GPIO3 RX | Reserved for programming and serial diagnostics. |
 | SPI flash | GPIO6–GPIO11 | Reserved for module flash; do not allocate. |
 | ESP32 strapping pins | GPIO0, GPIO2, GPIO5, GPIO12, GPIO15 | Avoid external circuits that can disturb reset-time strap levels. |
@@ -66,30 +67,83 @@ AM2301 should use a 3.3 V supply and a DATA pull-up to 3.3 V (typically
 DATA up to 5 V. The sensor and ESP32 require a common ground. Confirm whether
 the supplied AM2301 assembly includes a pull-up before adding another one.
 
+### Phase 1 — AM2301 initial physical acceptance record
+
+The hardware owner reported the following physical run after connecting the
+actual AM2301 DATA line to ESP32 GPIO4 (board label D4), with the sensor powered
+from 3.3 V:
+
+| Cycle | Temperature | Relative humidity | Sensor validation |
+| ---: | ---: | ---: | --- |
+| 1 | 21.90 °C | 27.30 % RH | VALID |
+| 2 | 21.80 °C | 27.50 % RH | VALID |
+
+For both cycles, the owner confirmed successful durable telemetry-journal
+persist, MQTT PUBACK, backend terminal ACK `DONE`, and committed journal
+retirement. This is accepted as an **initial physical integration pass** for
+AM2301 acquisition and delivery. It does not establish long-duration stability,
+calibrated measurement accuracy, environmental range, or production readiness.
+GPIO4 remains reserved for AM2301 DATA.
+
+### Phase 2 — DS18B20 substrate-temperature preparation
+
+The focused wiring, implementation, build, app-only flash/restore and acceptance
+runbook is [DS18B20 substrate-temperature bring-up](ds18b20-substrate-temperature.md).
+
+The reusable `greenhouse_ds18b20` component wraps Espressif's maintained
+`onewire_bus` RMT backend and `ds18b20` device driver. It enumerates 64-bit ROM
+addresses (with ROM CRC validation), limits discovery to eight devices, waits
+for the 12-bit conversion interval, and reads scratchpads with CRC validation.
+The driver reports missing devices, communication errors, invalid CRC,
+uninitialized power-on readings, non-finite values and out-of-range values as
+errors. The independent serial test app under
+`examples/hardware/ds18b20_test/` uses that same component and does not
+initialize or use Wi-Fi, MQTT, backend or telemetry-journal services.
+The standalone test application built successfully on 2026-12-25 with
+ESP-IDF 6.1.1. Its 175,120-byte (`0x2AC10`) image fits in the existing
+`0x180000`-byte factory app partition. The test project's generated partition
+table was compared byte-for-byte with the production build and is identical.
+This verifies build/layout compatibility, not physical sensor operation.
+
+GPIO32 is selected because the repository does not assign it to another
+component and it is a general bidirectional GPIO on the classic ESP32. The
+carrier-board model is still unknown: verify GPIO32 is exposed and unoccupied
+on the actual board before connecting the sensor. GPIO4 must remain connected
+only to AM2301. The DS18B20 wiring is three-wire powered mode: VDD to 3V3, GND
+to common GND, and DQ/DATA to GPIO32, with a 4.7 kΩ pull-up from DQ to 3V3.
+For the owner's three-wire probe, connect Red to 3V3, Black to GND and Yellow
+to GPIO32 DATA. Confirm those colors against the markings/datasheet for the
+actual probe before connecting it. The external resistor must connect between
+DATA and 3V3; one terminal goes to DATA and the other to 3V3. The owner does not
+currently have this resistor, so do not power or physically test the DS18B20
+until the 4.7 kΩ resistor is available and installed. Never pull DATA to 5 V.
+
 ## Flash and persistent-data safety
 
 The current 4 MiB partition map is NVS at `0x9000`/`0x6000`, PHY init at
 `0xF000`/`0x1000`, factory app at `0x10000`/`0x180000`, and the telemetry data
 partition at `0x190000`/`0x270000`. The ranges are contiguous and end at
-`0x400000`. The AM2301 driver proposal requires no partition, NVS, bootloader or
-telemetry-journal changes. Do not change the partition table or erase Flash as
-part of sensor bring-up; either action could destroy pending telemetry or
-device configuration.
+`0x400000`. The DS18B20 component and isolated test application require no
+partition, NVS, bootloader or telemetry-journal changes. Do not change the
+partition table or erase Flash as part of sensor bring-up; either action could
+destroy pending telemetry or device configuration.
 
-## Phase 1 entry checklist
+## Phase 1 remaining extended validation
 
-Before AM2301 implementation is accepted for production hardware use:
+The initial two-cycle physical test is accepted. Before claiming extended
+stability or production readiness, capture at least 10 consecutive valid
+physical frames across multiple sampling intervals and record the environment,
+power/wiring arrangement and any sensor/module pull-up. Compare the sensor
+against an independent reference thermometer and hygrometer to assess accuracy.
+These are follow-up quality gates, not blockers to beginning DS18B20 software
+preparation.
 
-1. Confirm the exact ESP32 carrier-board model and that its D4 pin is GPIO4.
-2. Confirm the sensor's supply voltage and whether its assembly has a DATA
-   pull-up.
-3. Recheck DATA, VCC, common GND and the external pull-up (4.7–10 kΩ to 3.3 V
-   if the sensor assembly does not include one). Never pull DATA up to 5 V.
-4. Capture at least 10 consecutive valid sensor frames on the target board.
-   Record repeated temperature/humidity readings before marking
-   `HARDWARE_TEST_PASSED` or proceeding to Phase 2.
-
-The 2026-12-25 live run did not meet this acceptance gate: the RMT receiver
-returned a single zero-duration symbol. No physical measurement was admitted to
-the telemetry journal or sent to the Backend. The firmware deliberately fails
-closed on this condition.
+For AM2301, the owner-reported two-cycle run now meets the initial physical
+integration gate. A longer stability run and independent accuracy check remain
+open. For DS18B20, no physical test has yet been performed; software build
+verification is not hardware acceptance. The current physical-test state is
+`BLOCKED_PENDING_PULLUP_RESISTOR`. After the resistor is obtained and fitted,
+confirm GPIO32 is exposed and unused on the actual board; the phase can then
+move to `READY_FOR_HARDWARE_TEST`. After the owner performs the test, submit the
+actual serial logs for acceptance before marking `HARDWARE_TEST_PASSED`. Do not
+proceed to Phase 3 until the owner accepts the DS18B20 hardware test.
