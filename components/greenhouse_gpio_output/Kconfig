@@ -1,0 +1,42 @@
+menu "Greenhouse GPIO Output Bench"
+
+    config GREENHOUSE_GPIO_OUTPUT_ENABLE
+        bool "Enable the local GPIO output"
+        default n
+        help
+            Enables one low-voltage GPIO output. Keep disabled until the exact
+            carrier-board pin and attached indicator circuit are verified.
+
+    config GREENHOUSE_GPIO_OUTPUT_GPIO
+        int "GPIO number"
+        range 0 33
+        default 13
+        depends on GREENHOUSE_GPIO_OUTPUT_ENABLE
+        help
+            Candidate default is GPIO13 on the classic ESP32. Confirm the
+            carrier-board schematic and pinout before enabling the output.
+
+    config GREENHOUSE_GPIO_OUTPUT_ACTIVE_HIGH
+        bool "Output is active-high"
+        default y
+        depends on GREENHOUSE_GPIO_OUTPUT_ENABLE
+        help
+            When selected, logical ON drives high and logical OFF drives low.
+            Clear this option for an active-low indicator or driver input.
+
+    config GREENHOUSE_GPIO_OUTPUT_LOCAL_TEST
+        bool "Run bounded local GPIO indicator test at startup"
+        default n
+        depends on GREENHOUSE_GPIO_OUTPUT_ENABLE
+        help
+            Toggles the configured output for a limited number of cycles, then
+            leaves it logically OFF. Use only with a verified low-voltage
+            indicator circuit; never use this mode with a connected actuator.
+
+    config GREENHOUSE_GPIO_OUTPUT_TEST_CYCLES
+        int "Local test ON/OFF cycles"
+        range 1 60
+        default 5
+        depends on GREENHOUSE_GPIO_OUTPUT_LOCAL_TEST
+
+endmenu

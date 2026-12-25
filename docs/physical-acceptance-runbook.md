@@ -15,7 +15,8 @@ recorded at the end; power-loss and physical sensor tests remain open.
 | ESP-IDF | 6.1.1 |
 | Firmware image | `build/greenhouse_device.bin`, build commit recorded with each test |
 | Carrier-board model/revision | Unknown; confirm from the physical board label/schematic |
-| Sensors and wiring | Unknown; no sensor driver or GPIO assignment is present |
+| Sensors and wiring | Unknown; no physical sensor driver or sensor GPIO assignment is present |
+| Optional GPIO output | Disabled by default; GPIO13 candidate pending carrier-board and indicator-circuit verification |
 
 The chip and Flash probes were read-only. They did not flash firmware or verify
 the physical sensors. Re-discover the serial port before every session; the path
