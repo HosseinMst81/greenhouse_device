@@ -5,27 +5,38 @@
 
 bool greenhouse_sensor_batch_is_complete_and_valid(const greenhouse_sensor_batch_t *batch)
 {
-    static const char *required_metrics[] = {
-        "temp_ambient_1", "humidity_ambient_1", "co2_level",
-    };
-    static const char *required_units[] = {"celsius", "percent", "ppm"};
-    if (batch == NULL || batch->count != 3) return false;
+    if (batch == NULL || batch->count < 2U || batch->count > 3U) return false;
 
-    for (size_t required = 0; required < 3; ++required) {
-        bool found = false;
-        for (size_t index = 0; index < batch->count; ++index) {
-            const greenhouse_sensor_reading_t *reading = &batch->readings[index];
-            if (reading->metric == NULL || strcmp(reading->metric, required_metrics[required]) != 0) {
-                continue;
-            }
-            if (found || reading->status != GREENHOUSE_SENSOR_VALID ||
-                reading->unit == NULL || strcmp(reading->unit, required_units[required]) != 0 ||
-                !isfinite(reading->value)) {
-                return false;
-            }
-            found = true;
+    bool has_temperature = false;
+    bool has_humidity = false;
+    bool has_co2 = false;
+    for (size_t index = 0; index < batch->count; ++index) {
+        const greenhouse_sensor_reading_t *reading = &batch->readings[index];
+        if (reading->metric == NULL || reading->unit == NULL ||
+            reading->status != GREENHOUSE_SENSOR_VALID || !isfinite(reading->value)) {
+            return false;
         }
-        if (!found) return false;
+
+        bool *seen = NULL;
+        const char *required_unit = NULL;
+        if (strcmp(reading->metric, "temp_ambient_1") == 0) {
+            seen = &has_temperature;
+            required_unit = "celsius";
+        } else if (strcmp(reading->metric, "humidity_ambient_1") == 0) {
+            seen = &has_humidity;
+            required_unit = "percent";
+        } else if (strcmp(reading->metric, "co2_level") == 0) {
+            seen = &has_co2;
+            required_unit = "ppm";
+        } else {
+            return false;
+        }
+
+        if (*seen || strcmp(reading->unit, required_unit) != 0) return false;
+        *seen = true;
     }
-    return true;
+
+    /* AM2301 supplies temperature and humidity only; CO2 is optional. */
+    return has_temperature && has_humidity &&
+           (batch->count == 2U ? !has_co2 : has_co2);
 }

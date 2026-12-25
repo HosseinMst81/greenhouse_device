@@ -41,12 +41,13 @@ Run `idf.py menuconfig` and configure:
 | Greenhouse MQTT | Reconnect attempts and delay | Defaults are 5 attempts, 1 second base and 16 second maximum. |
 | Greenhouse MQTT | Run commissioning validation | Disabled by default; enable only while installing a validation-only credential. Already active operational Device credentials must skip this exchange. |
 | Greenhouse Time | SNTP server / timeout | Defaults are `pool.ntp.org` / 30 seconds. |
-| Greenhouse HTTP | Backend base URL | Used only for `GET /livez`; default is a development-network URL. |
+| Greenhouse HTTP | Backend base URL | Used only for `GET /livez`; current development endpoint is `http://10.51.7.113:3001`. |
 | Greenhouse Telemetry | ACK timeout | Default 60 seconds. |
 | Greenhouse Telemetry | Retry base / maximum | Defaults are 5 / 60 seconds. |
 | Greenhouse Telemetry | Queue high-water threshold | Default 240 records (300-record slot capacity). |
 | Greenhouse Telemetry | Sampling interval | Default 60 seconds; set to 15 seconds for connected stress testing. |
-| Greenhouse Telemetry | Environmental sensor provider | Safe default is no provider; synthetic is development-only; physical is reserved until a verified driver exists. |
+| Greenhouse Telemetry | Environmental sensor provider | Safe default is no provider; synthetic is development-only; physical selects the AM2301/DHT21 temperature/humidity driver. |
+| Greenhouse Telemetry | AM2301 DATA GPIO | Defaults to GPIO4 for the current D4 wiring; confirm the board-specific D4 pinout. |
 
 The Device ID and API key are intentionally blank in `sdkconfig.defaults`.
 Local `sdkconfig` is Git-ignored. Never commit or share it, config dumps, or
@@ -96,8 +97,10 @@ matching to accommodate a certificate that lacks the required SAN.
 9. Start periodic acquisition only when a sensor provider is configured. The
    production default selects no provider. The development profile explicitly
    selects the synthetic provider, whose bounded gradual values are labelled in
-   logs and are not physical sensor evidence. The physical provider choice is
-   reserved and currently has no implementation.
+   logs and are not physical sensor evidence. The optional physical provider
+   uses the AM2301/DHT21 on the configured DATA GPIO and produces only
+   `temp_ambient_1` and `humidity_ambient_1`; CO₂ is not fabricated. Confirm the
+   board's D4-to-GPIO4 mapping, 3.3 V supply, common ground and DATA pull-up.
 
 The MQTT component owns transport lifecycle and QoS acknowledgements. The
 validation component owns the commissioning message and expected session
@@ -179,6 +182,6 @@ Host tests validate protocol construction/parsing, lifecycle rules, journal
 persistence, recovery after simulated interrupted writes, capacity and
 compaction. They do not prove that the actual ESP32 flash, network, broker,
 Backend worker or physical board behaves correctly. After a successful
-commissioning run with real sensor acquisition enabled, verify the records in Backend telemetry history. Physical
-power-loss testing and target-board acceptance remain required; sensor
-acquisition is not implemented in this firmware yet.
+commissioning run with real sensor acquisition enabled, verify the records in
+Backend telemetry history. The AM2301 driver and decoder are implemented, but
+physical accuracy/electrical acceptance and power-loss testing remain required.

@@ -2,7 +2,7 @@ menu "Greenhouse HTTP Configuration"
 
     config GREENHOUSE_HTTP_BASE_URL
         string "Backend base URL"
-        default "http://10.50.10.113:3001"
+        default "http://10.51.7.113:3001"
         help
             Base URL used by the greenhouse HTTP component. Do not include a
             trailing slash; request paths passed to the API must start with '/'.

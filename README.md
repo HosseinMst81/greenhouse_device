@@ -4,8 +4,9 @@ ESP32 firmware for connecting a greenhouse device to the Smart Greenhouse
 Backend. The firmware provides Wi-Fi connectivity, UTC time sync, MQTT
 commissioning, a flash-backed telemetry delivery queue, and configurable
 periodic acquisition through a sensor-provider interface. The development-only
-synthetic provider emits complete, gradually varying measurements; physical
-sensor acquisition is not yet implemented.
+synthetic provider emits complete, gradually varying measurements; an optional
+physical AM2301/DHT21 provider reads temperature and humidity through the ESP32
+RMT peripheral.
 
 This guide is the starting point for firmware developers and hardware
 integrators. It describes the checked-in implementation. Hardware details that
@@ -22,14 +23,14 @@ have not been confirmed are called out explicitly rather than guessed.
 | Transport | MQTT 3.1.1, QoS 1, TLS and certificate verification enabled by default |
 | Identity | Backend-provisioned Device UUID and Device API key |
 | Telemetry | Backend Protocol v2, UUIDv4 packet identity, persistent local journal, periodic sampling task, background delivery and terminal ACK handling |
-| Sensors and GPIO | No physical sensor drivers or sensor pin map; optional GPIO output bench component is disabled by default, with GPIO13 only a candidate pending carrier-board verification |
-| Hardware acceptance | Automatic synthetic telemetry verified on the ESP32 at 15-second and 60-second intervals; power-loss and physical sensor acceptance remain open |
+| Sensors and GPIO | AM2301/DHT21 physical driver available; configured D4-to-GPIO4 mapping is a board assumption until its exact pinout is confirmed; optional GPIO output bench is disabled |
+| Hardware acceptance | Earlier synthetic telemetry runs are verified; AM2301 target-board readings, electrical integration and power-loss acceptance remain open |
 
 The repository does not identify the exact ESP32 module/development-board model,
-revision, antenna arrangement, power supply, or connector pinout. Confirm those
-from the board label and its vendor schematic before designing a carrier board
-or connecting sensors. The documented GPIO13 is only a silicon-level candidate,
-not a verified carrier-board pin assignment.
+revision, antenna arrangement, power supply, or connector pinout. The local
+AM2301 profile maps the user's D4 label to GPIO4, as on common ESP32 DevKit V1
+boards; verify that mapping against the actual board silkscreen/vendor pinout.
+Do not infer the carrier-board mapping from the ESP32 chip family alone.
 
 ## System workflow
 
@@ -209,9 +210,11 @@ provider. Use `scripts/configure-telemetry-profile.sh 15` or `... 60` to create 
 local profile that explicitly enables the synthetic provider and builds the
 selected interval without source edits. The generated `sdkconfig.dev-*` files
 preserve the current local Device credentials and are Git-ignored. The physical
-provider choice is reserved for a future verified driver. The automatic task
-waits one full configured interval before its first sample and then uses
-monotonic no-catch-up scheduling.
+AM2301 provider is separately selected with
+`GREENHOUSE_SENSOR_PROVIDER_PHYSICAL` and `GREENHOUSE_AM2301_DATA_GPIO` (default
+GPIO4). It publishes only `temp_ambient_1` and `humidity_ambient_1`; it does not
+invent a CO₂ reading. The automatic task waits one full configured interval
+before its first sample and then uses monotonic no-catch-up scheduling.
 
 The queue retains the original serialized packet for retries, recovers records
 after reboot, and stores Backend `DROP` outcomes as terminal records with only
@@ -240,12 +243,11 @@ writes, capacity and compaction behavior.
 
 The 2026-12-14 physical run verified synthetic sampling, Flash admission,
 TLS/MQTT delivery, Backend persistence and terminal ACK retirement on the
-ESP32. The host suite itself does not verify the ESP32 flash driver, brownout
-behavior, physical sensor accuracy or electrical integration. There are no
-checked-in physical sensor drivers, electrical schematics, connector tables,
-sensor GPIO assignments or calibration procedures yet. The optional GPIO
-output component documents GPIO13 as a silicon-level candidate only; its
-carrier-board availability and the indicator circuit remain unverified.
+ESP32. The AM2301 pulse decoder and two-reading batch path are host-tested, but
+the host suite does not verify the ESP32 RMT receiver, physical sensor accuracy,
+the board's D4-to-GPIO4 mapping, wiring/pull-up or brownout behavior. Board-level
+sensor acceptance is still required. The optional GPIO output bench remains
+disabled; its carrier-board availability and indicator circuit are unverified.
 
 ## Developer workflow
 

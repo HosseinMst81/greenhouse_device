@@ -45,7 +45,17 @@ menu "Greenhouse Telemetry Configuration"
             bool "Synthetic development sensor provider"
 
         config GREENHOUSE_SENSOR_PROVIDER_PHYSICAL
-            bool "Physical sensor provider (reserved; not implemented)"
+            bool "Physical AM2301/DHT21 temperature and humidity sensor"
     endchoice
+
+    config GREENHOUSE_AM2301_DATA_GPIO
+        int "AM2301 DATA GPIO number (D4 is GPIO4 on common ESP32 DevKit V1 boards)"
+        range 0 33
+        default 4
+        depends on GREENHOUSE_SENSOR_PROVIDER_PHYSICAL
+        help
+            Select the ESP32 GPIO connected to the AM2301 DATA signal. Verify
+            the board's D4 label against its pinout; this default maps D4 to
+            GPIO4 on common ESP32 DevKit V1 boards.
 
 endmenu

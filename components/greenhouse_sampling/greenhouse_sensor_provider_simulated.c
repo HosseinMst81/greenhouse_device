@@ -52,6 +52,8 @@ const greenhouse_sensor_provider_t *greenhouse_sensor_provider_get(void)
 {
 #if CONFIG_GREENHOUSE_TELEMETRY_ENABLE_SIMULATED_SENSORS
     return &s_provider;
+#elif CONFIG_GREENHOUSE_SENSOR_PROVIDER_PHYSICAL
+    return greenhouse_am2301_sensor_provider_get();
 #else
     return NULL;
 #endif

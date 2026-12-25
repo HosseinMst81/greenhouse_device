@@ -8,6 +8,7 @@ journal_binary_path="${TMPDIR:-/tmp}/greenhouse_journal_tests"
 sampling_binary_path="${TMPDIR:-/tmp}/greenhouse_sampling_schedule_tests"
 sensor_binary_path="${TMPDIR:-/tmp}/greenhouse_sensor_batch_tests"
 provider_binary_path="${TMPDIR:-/tmp}/greenhouse_sensor_provider_tests"
+am2301_binary_path="${TMPDIR:-/tmp}/greenhouse_am2301_tests"
 
 if [ ! -f "$cjson_dir/cJSON.c" ]; then
     echo "Run an ESP-IDF configure/build first to resolve the espressif/cjson component." >&2
@@ -68,6 +69,16 @@ cc -std=c11 -Wall -Wextra -Werror \
 
 "$sensor_binary_path"
 rm -f "$sensor_binary_path"
+
+cc -std=c11 -Wall -Wextra -Werror \
+    -I"$repo_root/tests/host/stubs" \
+    -I"$repo_root/components/greenhouse_sampling/include" \
+    "$repo_root/tests/host/test_am2301.c" \
+    "$repo_root/components/greenhouse_sampling/greenhouse_am2301_protocol.c" \
+    -lm -o "$am2301_binary_path"
+
+"$am2301_binary_path"
+rm -f "$am2301_binary_path"
 
 cc -std=c11 -Wall -Wextra -Werror \
     -I"$repo_root/tests/host/stubs" \
