@@ -8,6 +8,7 @@ journal_binary_path="${TMPDIR:-/tmp}/greenhouse_journal_tests"
 sampling_binary_path="${TMPDIR:-/tmp}/greenhouse_sampling_schedule_tests"
 sensor_binary_path="${TMPDIR:-/tmp}/greenhouse_sensor_batch_tests"
 provider_binary_path="${TMPDIR:-/tmp}/greenhouse_sensor_provider_tests"
+physical_provider_binary_path="${TMPDIR:-/tmp}/greenhouse_physical_sensor_provider_tests"
 am2301_binary_path="${TMPDIR:-/tmp}/greenhouse_am2301_tests"
 ack_gate_binary_path="${TMPDIR:-/tmp}/greenhouse_ack_gate_tests"
 
@@ -101,6 +102,22 @@ cc -std=c11 -Wall -Wextra -Werror \
 
 "$provider_binary_path"
 rm -f "$provider_binary_path"
+
+cc -std=c11 -Wall -Wextra -Werror \
+    -I"$repo_root/tests/host/stubs" \
+    -I"$repo_root/components/greenhouse_sampling/include" \
+    -I"$repo_root/components/greenhouse_ds18b20/include" \
+    "$repo_root/tests/host/test_sensor_provider_am2301.c" \
+    "$repo_root/components/greenhouse_sampling/greenhouse_sensor_provider_am2301.c" \
+    "$repo_root/components/greenhouse_sampling/greenhouse_sensor_provider_simulated.c" \
+    "$repo_root/components/greenhouse_sampling/greenhouse_sensor_batch.c" \
+    -DCONFIG_GREENHOUSE_SENSOR_PROVIDER_PHYSICAL=1 \
+    -DCONFIG_GREENHOUSE_TELEMETRY_ENABLE_SIMULATED_SENSORS=0 \
+    -DCONFIG_GREENHOUSE_DS18B20_DATA_GPIO=32 \
+    -lm -o "$physical_provider_binary_path"
+
+"$physical_provider_binary_path"
+rm -f "$physical_provider_binary_path"
 
 "$repo_root/tests/host/test_sampling_startup.sh"
 
