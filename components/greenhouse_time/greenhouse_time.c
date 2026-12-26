@@ -13,6 +13,11 @@
 
 #define GREENHOUSE_TIME_MIN_VALID_EPOCH 1577836800 /* 2020-01-01T00:00:00Z */
 #define GREENHOUSE_TIME_MAX_RESOLVED_ADDRESSES 4
+#define GREENHOUSE_TIME_SNTP_SERVER_COUNT 3
+
+#if CONFIG_LWIP_SNTP_MAX_SERVERS < GREENHOUSE_TIME_SNTP_SERVER_COUNT
+#error "CONFIG_LWIP_SNTP_MAX_SERVERS must allow the primary and both fallback servers"
+#endif
 
 static const char *TAG = "GREENHOUSE_TIME";
 static bool s_utc_trusted;
@@ -177,41 +182,65 @@ esp_err_t greenhouse_time_sync_utc(void)
         return ESP_ERR_INVALID_ARG;
     }
 
-    esp_err_t error = diagnose_dns(server);
-    if (error != ESP_OK) {
-        ESP_LOGE(TAG, "Cannot start SNTP because the configured server did not resolve");
-        return error;
+    const char *servers[] = {
+        server,
+        CONFIG_GREENHOUSE_TIME_SNTP_FALLBACK_SERVER_1,
+        CONFIG_GREENHOUSE_TIME_SNTP_FALLBACK_SERVER_2,
+    };
+    bool any_server_resolved = false;
+    for (size_t index = 0; index < GREENHOUSE_TIME_SNTP_SERVER_COUNT; ++index) {
+        const esp_err_t dns_error = diagnose_dns(servers[index]);
+        if (dns_error == ESP_OK) {
+            any_server_resolved = true;
+        } else {
+            ESP_LOGW(TAG, "SNTP server %s did not resolve; trying configured alternatives",
+                     servers[index]);
+        }
+    }
+    if (!any_server_resolved) {
+        ESP_LOGE(TAG, "None of the configured SNTP servers resolved");
+        return ESP_ERR_NOT_FOUND;
     }
 
-    esp_sntp_config_t config = ESP_NETIF_SNTP_DEFAULT_CONFIG(CONFIG_GREENHOUSE_TIME_SNTP_SERVER);
+    esp_sntp_config_t config = ESP_NETIF_SNTP_DEFAULT_CONFIG_MULTIPLE(
+        GREENHOUSE_TIME_SNTP_SERVER_COUNT,
+        ESP_SNTP_SERVER_LIST(CONFIG_GREENHOUSE_TIME_SNTP_SERVER,
+                             CONFIG_GREENHOUSE_TIME_SNTP_FALLBACK_SERVER_1,
+                             CONFIG_GREENHOUSE_TIME_SNTP_FALLBACK_SERVER_2));
     config.start = true;
     config.wait_for_sync = true;
 
     ESP_LOGI(TAG, "Initializing SNTP (automatic start enabled, timeout: %d ms)",
              CONFIG_GREENHOUSE_TIME_SYNC_TIMEOUT_MS);
-    error = esp_netif_sntp_init(&config);
+    esp_err_t error = esp_netif_sntp_init(&config);
     if (error != ESP_OK) {
         ESP_LOGE(TAG, "SNTP initialization failed: %s (0x%x)",
                  esp_err_to_name(error), (unsigned int)error);
         return error;
     }
 
-    ESP_LOGI(TAG, "Waiting for SNTP response from %s", server);
+    ESP_LOGI(TAG, "Waiting for SNTP response (primary=%s, fallbacks=%s,%s)",
+             servers[0], servers[1], servers[2]);
     error = esp_netif_sntp_sync_wait(pdMS_TO_TICKS(CONFIG_GREENHOUSE_TIME_SYNC_TIMEOUT_MS));
 
     if (error == ESP_ERR_TIMEOUT) {
-        unsigned int reachability = 0;
-        const esp_err_t reachability_error = esp_netif_sntp_reachability(0, &reachability);
-        if (reachability_error == ESP_OK) {
-            ESP_LOGW(TAG, "SNTP server reachability register: 0x%02x", reachability);
-            if (reachability == 0) {
-                ESP_LOGE(TAG, "No SNTP replies received; check outbound UDP/123, hotspot/firewall policy, and server availability");
+        bool any_server_replied = false;
+        for (unsigned int index = 0; index < GREENHOUSE_TIME_SNTP_SERVER_COUNT; ++index) {
+            unsigned int reachability = 0;
+            const esp_err_t reachability_error = esp_netif_sntp_reachability(index, &reachability);
+            if (reachability_error == ESP_OK) {
+                ESP_LOGW(TAG, "SNTP server %s reachability register: 0x%02x",
+                         servers[index], reachability);
+                any_server_replied = any_server_replied || reachability != 0;
             } else {
-                ESP_LOGW(TAG, "SNTP packets have been received, but synchronization was not confirmed; inspect server response and clock status");
+                ESP_LOGW(TAG, "Unable to read SNTP reachability for %s: %s",
+                         servers[index], esp_err_to_name(reachability_error));
             }
+        }
+        if (!any_server_replied) {
+            ESP_LOGE(TAG, "No configured SNTP server replied; outbound UDP/123 may be blocked by the hotspot or upstream firewall");
         } else {
-            ESP_LOGW(TAG, "Unable to read SNTP reachability: %s",
-                     esp_err_to_name(reachability_error));
+            ESP_LOGW(TAG, "SNTP packets were received but synchronization was not confirmed; inspect the server responses and clock status");
         }
     }
 

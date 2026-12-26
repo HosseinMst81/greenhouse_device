@@ -46,10 +46,21 @@ esp_err_t greenhouse_telemetry_queue_init(void)
         ESP_LOGE(TAG, "Wear-levelling initialization failed: %s", esp_err_to_name(error));
         return error;
     }
+    const size_t logical_sector_size = wl_sector_size(s_wl_handle);
+    ESP_LOGI(TAG, "Telemetry storage geometry: partition_offset=0x%lx partition_size=0x%lx wear_levelled_size=0x%lx logical_sector=%u configured_sector=%u",
+             (unsigned long)partition->address, (unsigned long)partition->size,
+             (unsigned long)wl_size(s_wl_handle), (unsigned int)logical_sector_size,
+             (unsigned int)CONFIG_WL_SECTOR_SIZE);
+    if (logical_sector_size != CONFIG_WL_SECTOR_SIZE) {
+        ESP_LOGE(TAG, "Wear-levelling sector size does not match this firmware configuration; preserving telemetry partition");
+        (void)wl_unmount(s_wl_handle);
+        s_wl_handle = WL_INVALID_HANDLE;
+        return ESP_ERR_INVALID_STATE;
+    }
     greenhouse_telemetry_journal_io_t io = {
         .context = (void *)(intptr_t)s_wl_handle,
         .size = wl_size(s_wl_handle),
-        .sector_size = wl_sector_size(s_wl_handle),
+        .sector_size = logical_sector_size,
         .read = storage_read,
         .write = storage_write,
         .erase = storage_erase,
@@ -74,6 +85,10 @@ esp_err_t greenhouse_telemetry_queue_init(void)
              (unsigned int)stats.capacity_bytes);
     if (stats.recovered_torn_tail) {
         ESP_LOGW(TAG, "Recovered committed queue records before an interrupted tail write; compaction will reclaim the damaged tail");
+    }
+    if (stats.recovered_corrupt_events > 0) {
+        ESP_LOGW(TAG, "Recovered queue with %u corrupt journal event(s) isolated; intact records remain available",
+                 (unsigned int)stats.recovered_corrupt_events);
     }
     greenhouse_telemetry_queue_record_t *records = calloc(
         GREENHOUSE_TELEMETRY_QUEUE_MAX_RECORDS, sizeof(*records));

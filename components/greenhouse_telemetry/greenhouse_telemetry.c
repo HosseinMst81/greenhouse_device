@@ -13,6 +13,7 @@
 #include "greenhouse_mqtt.h"
 #include "greenhouse_telemetry_queue.h"
 #include "greenhouse_telemetry_delivery_policy.h"
+#include "greenhouse_telemetry_ack_gate.h"
 #include "greenhouse_time.h"
 
 #define TELEMETRY_MAX_PACKET_SIZE GREENHOUSE_TELEMETRY_QUEUE_MAX_PACKET_SIZE
@@ -29,6 +30,8 @@ static bool s_started;
 static volatile bool s_subscribed;
 static uint32_t s_connection_generation;
 static portMUX_TYPE s_connection_mux = portMUX_INITIALIZER_UNLOCKED;
+static greenhouse_telemetry_ack_gate_t s_ack_gate;
+static portMUX_TYPE s_ack_gate_mux = portMUX_INITIALIZER_UNLOCKED;
 
 typedef struct {
     size_t topic_length;
@@ -48,6 +51,8 @@ static const greenhouse_test_measurement_t s_test_measurements[] = {
     {"humidity_ambient_1", 90.0, "percent"},
     {"co2_level", 1200.0, "ppm"},
 };
+
+static esp_err_t build_topic(char *topic, size_t topic_size, const char *suffix);
 
 static void telemetry_mqtt_event_handler(const greenhouse_mqtt_event_t *event,
                                          void *context)
@@ -78,8 +83,29 @@ static void telemetry_mqtt_event_handler(const greenhouse_mqtt_event_t *event,
         ESP_LOGW(TAG, "Discarding oversized or empty application ACK envelope");
         return;
     }
+    char expected_topic[TELEMETRY_ACK_TOPIC_MAX];
+    if (build_topic(expected_topic, sizeof(expected_topic), "ack") != ESP_OK ||
+        strcmp(event->topic, expected_topic) != 0) {
+        ESP_LOGW(TAG, "Ignoring application message received outside the device ACK topic");
+        return;
+    }
+    greenhouse_telemetry_ack_message_t ack;
+    if (greenhouse_telemetry_parse_ack(event->payload, event->payload_length, &ack) != ESP_OK) {
+        ESP_LOGW(TAG, "Discarding malformed or unsupported Backend ACK envelope");
+        return;
+    }
+    portENTER_CRITICAL(&s_ack_gate_mux);
+    const bool reserved = greenhouse_telemetry_ack_gate_try_reserve(&s_ack_gate, ack.message_id);
+    portEXIT_CRITICAL(&s_ack_gate_mux);
+    if (!reserved) {
+        ESP_LOGD(TAG, "Ignoring duplicate or non-inflight Backend ACK: messageId=%s", ack.message_id);
+        return;
+    }
     telemetry_ack_envelope_t *envelope = calloc(1, sizeof(*envelope));
     if (envelope == NULL) {
+        portENTER_CRITICAL(&s_ack_gate_mux);
+        greenhouse_telemetry_ack_gate_release(&s_ack_gate, ack.message_id);
+        portEXIT_CRITICAL(&s_ack_gate_mux);
         ESP_LOGW(TAG, "Unable to allocate bounded Backend ACK handoff buffer");
         return;
     }
@@ -89,6 +115,9 @@ static void telemetry_mqtt_event_handler(const greenhouse_mqtt_event_t *event,
     memcpy(envelope->payload, event->payload, event->payload_length);
     envelope->payload[event->payload_length] = '\0';
     if (xQueueSend(s_ack_queue, envelope, 0) != pdTRUE) {
+        portENTER_CRITICAL(&s_ack_gate_mux);
+        greenhouse_telemetry_ack_gate_release(&s_ack_gate, ack.message_id);
+        portEXIT_CRITICAL(&s_ack_gate_mux);
         ESP_LOGW(TAG, "ACK handoff queue full; terminal ACK will be recovered by telemetry retry");
     }
     free(envelope);
@@ -219,6 +248,7 @@ static esp_err_t wait_for_terminal_ack(const greenhouse_telemetry_queue_record_t
             ESP_LOGW(TAG, "Ignoring malformed or unsupported Backend ACK: %s", esp_err_to_name(error));
             continue;
         }
+
         if (strcmp(record->message_id, ack.message_id) != 0) {
             ESP_LOGW(TAG, "Ignoring unrelated or delayed ACK: record_id=%llu ack_messageId=%s",
                      (unsigned long long)record->record_id, ack.message_id);
@@ -235,6 +265,7 @@ static esp_err_t wait_for_terminal_ack(const greenhouse_telemetry_queue_record_t
 static void telemetry_delivery_task(void *argument)
 {
     (void)argument;
+    bool waiting_for_trusted_time = false;
     char telemetry_topic[TELEMETRY_ACK_TOPIC_MAX];
     if (build_topic(telemetry_topic, sizeof(telemetry_topic), "telemetry") != ESP_OK) {
         ESP_LOGE(TAG, "Telemetry topic exceeds supported length; delivery task stopped");
@@ -248,9 +279,16 @@ static void telemetry_delivery_task(void *argument)
         esp_err_t error = greenhouse_telemetry_prepare_delivery_cycle(
             get_delivery_utc, expire_delivery_queue, ensure_mqtt_ready, &expired_count);
         if (error == ESP_ERR_INVALID_STATE) {
-            ESP_LOGW(TAG, "Telemetry delivery paused until trusted UTC time is synchronized");
+            if (!waiting_for_trusted_time) {
+                ESP_LOGW(TAG, "Telemetry delivery paused until trusted UTC time is synchronized");
+                waiting_for_trusted_time = true;
+            }
             vTaskDelay(pdMS_TO_TICKS(1000));
             continue;
+        }
+        if (waiting_for_trusted_time) {
+            ESP_LOGI(TAG, "Trusted UTC time is available; telemetry delivery resumed");
+            waiting_for_trusted_time = false;
         }
         if (error != ESP_OK) {
             ESP_LOGW(TAG, "Telemetry delivery cycle is waiting for storage or MQTT readiness: %s",
@@ -280,6 +318,10 @@ static void telemetry_delivery_task(void *argument)
             vTaskDelay(pdMS_TO_TICKS(1000));
             continue;
         }
+
+        portENTER_CRITICAL(&s_ack_gate_mux);
+        greenhouse_telemetry_ack_gate_set_active(&s_ack_gate, record.message_id);
+        portEXIT_CRITICAL(&s_ack_gate_mux);
 
         ESP_LOGI(TAG, "MQTT publish attempt: record_id=%llu messageId=%s topic=%s qos=1 bytes=%u retry=%u",
                  (unsigned long long)record.record_id, record.message_id,
@@ -379,6 +421,9 @@ static void telemetry_delivery_task(void *argument)
             } else {
                 commit_drop_until_success(record.record_id, &ack);
             }
+            portENTER_CRITICAL(&s_ack_gate_mux);
+            greenhouse_telemetry_ack_gate_clear(&s_ack_gate, record.message_id);
+            portEXIT_CRITICAL(&s_ack_gate_mux);
             free(ack_envelope);
             if (done) {
                 ESP_LOGI(TAG, "Backend terminal ACK outcome=DONE; journal retirement committed: record_id=%llu messageId=%s recordedAt=%s",

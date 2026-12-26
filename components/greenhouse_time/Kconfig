@@ -4,12 +4,24 @@ menu "Greenhouse Time Configuration"
         string "SNTP server"
         default "pool.ntp.org"
         help
-            Hostname used to synchronize the device clock before telemetry.
+            Primary hostname used to synchronize the device clock before telemetry.
+
+    config GREENHOUSE_TIME_SNTP_FALLBACK_SERVER_1
+        string "SNTP fallback server 1"
+        default "time.google.com"
+        help
+            First fallback used when the primary SNTP server does not reply.
+
+    config GREENHOUSE_TIME_SNTP_FALLBACK_SERVER_2
+        string "SNTP fallback server 2"
+        default "time.cloudflare.com"
+        help
+            Second fallback used when earlier SNTP servers do not reply.
 
     config GREENHOUSE_TIME_SYNC_TIMEOUT_MS
         int "SNTP synchronization timeout (milliseconds)"
         range 1000 120000
-        default 30000
+        default 45000
         help
             Maximum time to wait for a valid SNTP time update.
 

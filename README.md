@@ -98,6 +98,7 @@ Backend ACKs using the immutable UUIDv4 `messageId` stored with each packet.
 | `components/greenhouse_gpio_output/` | Disabled-by-default GPIO output abstraction and bounded local indicator test |
 | `examples/hardware/ds18b20_test/` | Standalone DS18B20 serial hardware-test application |
 | `docs/commissioning.md` | Backend provisioning and commissioning workflow |
+| `docs/network-and-configuration-verification.md` | Repeatable host, port, TLS, build-config and device partition checks |
 | `docs/hardware-and-bringup.md` | Hardware facts, bench setup and first-flash procedure |
 | `docs/hardware/ds18b20-substrate-temperature.md` | DS18B20 wiring, standalone test, safe flashing and acceptance guide |
 | `docs/telemetry-delivery-reliability.md` | Queue format, delivery semantics, recovery and limitations |
@@ -129,11 +130,17 @@ From the project root on macOS, activate the ESP-IDF environment. Adjust the
 activation script path if ESP-IDF was installed elsewhere:
 
 ```bash
-source "$HOME/.espressif/tools/activate_idf_v6.1.1.sh"
+source "$HOME/.espressif/v6.1.1/esp-idf/export.sh"
 idf.py --version
 idf.py set-target esp32
 idf.py menuconfig
 ```
+
+Use the ESP-IDF `export.sh` from the installed framework. Older generated
+activation scripts can point at the retired `tools/python/.../venv` path and
+produce an interpreter warning when ESP-IDF expects the versioned environment
+under `~/.espressif/python_env/`. If `(venv)` from another Python project is
+active, open a clean terminal before sourcing `export.sh`.
 
 In `menuconfig`, configure the values under **Greenhouse Wi-Fi Configuration**,
 **Greenhouse MQTT Configuration**, and **Greenhouse Time Configuration**. Set

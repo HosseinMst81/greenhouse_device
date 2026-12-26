@@ -14,6 +14,7 @@
 #include "greenhouse_wifi_internal.h"
 
 #define WIFI_CONNECTED_BIT BIT0
+#define WIFI_RECONNECT_ENABLED_BIT BIT1
 
 static const char *TAG = "GREENHOUSE_WIFI";
 static EventGroupHandle_t s_wifi_events;
@@ -54,7 +55,22 @@ static void wifi_event_handler(void *argument, esp_event_base_t event_base,
         const wifi_event_sta_disconnected_t *event = event_data;
         const int reason = event != NULL ? event->reason : -1;
         xEventGroupClearBits(s_wifi_events, WIFI_CONNECTED_BIT);
-        ESP_LOGW(TAG, "Station disconnected, reason=%d", reason);
+        if (reason == WIFI_REASON_NO_AP_FOUND) {
+            ESP_LOGW(TAG, "Configured access point was not found (reason=%d); checking the configured 2.4 GHz SSID and retrying",
+                     reason);
+        } else {
+            ESP_LOGW(TAG, "Station disconnected, reason=%d; reconnecting", reason);
+        }
+        /* ESP-IDF stops retrying after failure_retry_cnt. Keep retrying while
+         * the application wants the station connected, including after a
+         * temporarily unavailable phone hotspot returns. */
+        if ((xEventGroupGetBits(s_wifi_events) & WIFI_RECONNECT_ENABLED_BIT) != 0) {
+            const esp_err_t reconnect_error = esp_wifi_connect();
+            if (reconnect_error != ESP_OK && reconnect_error != ESP_ERR_WIFI_CONN) {
+                ESP_LOGW(TAG, "Wi-Fi reconnect request failed: %s (0x%x)",
+                         esp_err_to_name(reconnect_error), (unsigned int)reconnect_error);
+            }
+        }
         return;
     }
 
@@ -218,7 +234,7 @@ esp_err_t greenhouse_wifi_stop(void)
         return ESP_ERR_INVALID_STATE;
     }
 
-    xEventGroupClearBits(s_wifi_events, WIFI_CONNECTED_BIT);
+    xEventGroupClearBits(s_wifi_events, WIFI_CONNECTED_BIT | WIFI_RECONNECT_ENABLED_BIT);
     error = esp_wifi_stop();
     if (error == ESP_OK) {
         s_started = false;
@@ -317,6 +333,7 @@ esp_err_t greenhouse_wifi_connect(void)
         return ESP_ERR_INVALID_STATE;
     }
 
+    xEventGroupSetBits(s_wifi_events, WIFI_RECONNECT_ENABLED_BIT);
     if (greenhouse_wifi_is_connected()) {
         xSemaphoreGive(s_operation_mutex);
         return ESP_OK;
@@ -347,8 +364,10 @@ esp_err_t greenhouse_wifi_disconnect(void)
         return ESP_ERR_INVALID_STATE;
     }
 
+    xEventGroupClearBits(s_wifi_events, WIFI_RECONNECT_ENABLED_BIT);
     error = esp_wifi_disconnect();
     if (error != ESP_OK) {
+        xEventGroupSetBits(s_wifi_events, WIFI_RECONNECT_ENABLED_BIT);
         ESP_LOGE(TAG, "Disconnecting from access point failed: %s", esp_err_to_name(error));
     }
     xSemaphoreGive(s_operation_mutex);

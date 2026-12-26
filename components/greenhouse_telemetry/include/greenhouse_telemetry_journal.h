@@ -49,6 +49,8 @@ typedef struct {
     char last_recorded_at[25];
     bool initialized;
     bool recovered_torn_tail;
+    bool recovered_state_history_gap;
+    uint32_t recovered_corrupt_events;
 } greenhouse_telemetry_journal_t;
 
 typedef struct {
@@ -59,6 +61,7 @@ typedef struct {
     size_t free_bytes;
     size_t capacity_bytes;
     bool recovered_torn_tail;
+    uint32_t recovered_corrupt_events;
 } greenhouse_telemetry_queue_stats_t;
 
 esp_err_t greenhouse_telemetry_journal_init(

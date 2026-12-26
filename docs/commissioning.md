@@ -68,22 +68,22 @@ matching to accommodate a certificate that lacks the required SAN.
 `main/main.c` performs these steps:
 
 1. Validate local Device identity and MQTT endpoint configuration.
-2. Mount the `telemetry` flash partition through ESP-IDF Wear Levelling and
-   recover the journal. A storage recovery error stops startup to protect
-   existing queue data.
-3. Initialize and start Wi-Fi, scan, connect, and wait up to 30 seconds for an
-   IP address. Wi-Fi unavailability is logged; persisted telemetry remains on
-   flash.
-4. Attempt SNTP synchronization. New samples and queued packet delivery require
+2. Initialize and start Wi-Fi, scan, connect, and wait up to 30 seconds for an
+   IP address. The station retries after disconnect events so a temporarily
+   unavailable access point can recover without rebooting. Reason 201 means
+   `WIFI_REASON_NO_AP_FOUND`; check that the configured SSID is visible on
+   2.4 GHz and that the hotspot has not changed band, SSID, or security mode.
+   Wi-Fi unavailability is logged; persisted telemetry remains on flash.
+3. Attempt SNTP synchronization. New samples and queued packet delivery require
    trusted UTC; if synchronization fails, the background retry task continues
    and sampling cycles are skipped until trusted time becomes available.
-5. When both Wi-Fi and time are available, issue HTTP `GET /livez` as a
+4. When both Wi-Fi and time are available, issue HTTP `GET /livez` as a
    diagnostic. A failed health check is logged and does not itself stop MQTT.
-6. Initialize and start MQTT 3.1.1. TLS and certificate verification are on by
+5. Initialize and start MQTT 3.1.1. TLS and certificate verification are on by
    default. The Device uses a persistent MQTT session (`cleanSession=false`);
    automatic client reconnect is disabled because the application controls
    bounded retries.
-7. Only when `CONFIG_GREENHOUSE_MQTT_RUN_COMMISSIONING_VALIDATION` is enabled,
+6. Only when `CONFIG_GREENHOUSE_MQTT_RUN_COMMISSIONING_VALIDATION` is enabled,
    and MQTT plus trusted UTC are available, publish the version-1 commissioning
    `connectivity_check` message to `devices/{deviceId}/validation` at QoS 1.
    This option is for a validation-only credential during initial installation.
@@ -91,6 +91,11 @@ matching to accommodate a certificate that lacks the required SAN.
    credential; normal development profiles therefore leave this option disabled.
    When enabled, wait for PUBACK and the expected Backend validation-session
    disconnect, then reconnect with the same Device identity.
+7. Mount the `telemetry` flash partition through ESP-IDF Wear Levelling and
+   recover the journal. A storage recovery error keeps the partition intact and
+   pauses telemetry publishing/acquisition; Wi-Fi, SNTP and MQTT diagnostics
+   remain active while recovery is retried. Do not erase the partition to bypass
+   a recovery error.
 8. Start the durable telemetry delivery task. It reconnects when necessary,
    subscribes to `devices/{deviceId}/ack` at QoS 1, and requires a successful
    SUBACK before publishing telemetry.

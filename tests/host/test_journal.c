@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,6 +17,10 @@ typedef struct {
     int operation_count;
     size_t partial_write_bytes;
     size_t partial_erase_bytes;
+    size_t corrupt_write_offset;
+    bool corrupt_write_once;
+    size_t io_boundary_size;
+    bool reject_page_crossing;
 } fake_flash_t;
 
 static greenhouse_telemetry_journal_t *s_offline_expiry_journal;
@@ -51,6 +56,10 @@ static esp_err_t fake_read(void *context, size_t offset, void *data, size_t leng
 {
     fake_flash_t *flash = context;
     if (offset > FLASH_SIZE || length > FLASH_SIZE - offset) return ESP_ERR_INVALID_SIZE;
+    const size_t boundary = flash->io_boundary_size == 0 ? SECTOR_SIZE : flash->io_boundary_size;
+    if (flash->reject_page_crossing && length > boundary - (offset % boundary)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
     memcpy(data, flash->bytes + offset, length);
     return ESP_OK;
 }
@@ -59,12 +68,21 @@ static esp_err_t fake_write(void *context, size_t offset, const void *data, size
 {
     fake_flash_t *flash = context;
     if (offset > FLASH_SIZE || length > FLASH_SIZE - offset) return ESP_ERR_INVALID_SIZE;
+    const size_t boundary = flash->io_boundary_size == 0 ? SECTOR_SIZE : flash->io_boundary_size;
+    if (flash->reject_page_crossing && length > boundary - (offset % boundary)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
     const uint8_t *source = data;
     const size_t write_length = should_fail(flash) && flash->partial_write_bytes < length
                                     ? flash->partial_write_bytes : length;
     for (size_t index = 0; index < write_length; ++index) {
         if ((flash->bytes[offset + index] & source[index]) != source[index]) return ESP_FAIL;
         flash->bytes[offset + index] &= source[index];
+    }
+    if (flash->corrupt_write_once && offset <= flash->corrupt_write_offset &&
+        flash->corrupt_write_offset < offset + write_length) {
+        flash->bytes[flash->corrupt_write_offset] &= 0xFEU;
+        flash->corrupt_write_once = false;
     }
     if (write_length != length) return ESP_FAIL;
     return ESP_OK;
@@ -388,6 +406,9 @@ static void test_storage_write_failure_and_committed_crc_corruption(void)
     assert(stats.pending_count == 0);
     assert(greenhouse_telemetry_journal_enqueue(
         journal, "550e8400-e29b-41d4-a716-000000000002", "2026-12-11T00:00:00.101Z", "crc-protected-packet", 20, &id) == ESP_OK);
+    uint64_t intact_id = 0;
+    assert(greenhouse_telemetry_journal_enqueue(
+        journal, "550e8400-e29b-41d4-a716-000000000012", "2026-12-11T00:00:00.102Z", "intact-after-corruption", 23, &intact_id) == ESP_OK);
 
     const char needle[] = "crc-protected-packet";
     size_t found = FLASH_SIZE;
@@ -406,8 +427,173 @@ static void test_storage_write_failure_and_committed_crc_corruption(void)
         .context = flash, .size = FLASH_SIZE, .sector_size = SECTOR_SIZE,
         .read = fake_read, .write = fake_write, .erase = fake_erase,
     };
-    assert(greenhouse_telemetry_journal_init(journal, &io) == ESP_ERR_INVALID_RESPONSE);
+    assert(greenhouse_telemetry_journal_init(journal, &io) == ESP_OK);
     assert(flash->bytes[found] != 0xFF);
+    greenhouse_telemetry_queue_record_t pending;
+    assert(greenhouse_telemetry_journal_next_pending(journal, &pending) == ESP_OK);
+    assert(pending.record_id == intact_id);
+    char restored[32];
+    assert(greenhouse_telemetry_journal_read_payload(
+        journal, intact_id, restored, sizeof(restored), NULL) == ESP_OK);
+    assert(strcmp(restored, "intact-after-corruption") == 0);
+    assert(greenhouse_telemetry_journal_stats(journal, &stats) == ESP_OK);
+    assert(stats.recovered_corrupt_events == 1);
+    free(journal);
+    journal = calloc(1, sizeof(*journal));
+    assert(journal != NULL);
+    init_journal(journal, flash);
+    assert(greenhouse_telemetry_journal_next_pending(journal, &pending) == ESP_OK);
+    assert(pending.record_id == intact_id);
+    assert(greenhouse_telemetry_journal_read_payload(
+        journal, intact_id, restored, sizeof(restored), NULL) == ESP_OK);
+    assert(strcmp(restored, "intact-after-corruption") == 0);
+    assert(greenhouse_telemetry_journal_stats(journal, &stats) == ESP_OK);
+    assert(stats.recovered_corrupt_events == 0);
+    free(journal);
+    free(flash);
+}
+
+static void test_silent_flash_write_corruption_is_not_committed(void)
+{
+    fake_flash_t *flash = malloc(sizeof(*flash));
+    greenhouse_telemetry_journal_t *journal = calloc(1, sizeof(*journal));
+    assert(flash != NULL && journal != NULL);
+    init_flash(flash);
+    init_journal(journal, flash);
+    flash->corrupt_write_offset = journal->append_offset + 32U;
+    flash->corrupt_write_once = true;
+    uint64_t id = 0;
+    assert(greenhouse_telemetry_journal_enqueue(
+        journal, "550e8400-e29b-41d4-a716-000000000099",
+        "2026-12-11T00:00:00.103Z", "readback-must-detect", 19, &id) == ESP_FAIL);
+    assert(!flash->corrupt_write_once);
+    free(journal);
+    journal = calloc(1, sizeof(*journal));
+    assert(journal != NULL);
+    init_journal(journal, flash);
+    greenhouse_telemetry_queue_record_t pending;
+    assert(greenhouse_telemetry_journal_next_pending(journal, &pending) == ESP_ERR_NOT_FOUND);
+    greenhouse_telemetry_queue_stats_t stats;
+    assert(greenhouse_telemetry_journal_stats(journal, &stats) == ESP_OK);
+    assert(stats.pending_count == 0 && stats.recovered_torn_tail);
+    free(journal);
+    free(flash);
+}
+
+static void test_corrupt_state_history_replays_record_safely(void)
+{
+    fake_flash_t *flash = malloc(sizeof(*flash));
+    greenhouse_telemetry_journal_t *journal = calloc(1, sizeof(*journal));
+    assert(flash != NULL && journal != NULL);
+    init_flash(flash);
+    init_journal(journal, flash);
+    uint64_t id = 0;
+    enqueue(journal, "state-history-replay-packet", &id);
+    assert(greenhouse_telemetry_journal_transition(journal, id,
+        GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBLISH_STARTED, NULL) == ESP_OK);
+    assert(greenhouse_telemetry_journal_transition(journal, id,
+        GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBLISH_ACCEPTED, NULL) == ESP_OK);
+    assert(greenhouse_telemetry_journal_transition(journal, id,
+        GREENHOUSE_TELEMETRY_RECORD_EVENT_PUBACK_RECEIVED, NULL) == ESP_OK);
+    assert(greenhouse_telemetry_journal_transition(journal, id,
+        GREENHOUSE_TELEMETRY_RECORD_EVENT_ACK_DONE, NULL) == ESP_OK);
+
+    bool corrupted = false;
+    size_t offset = 80U;
+    while (offset + 48U <= journal->bank_size) {
+        uint16_t type = 0;
+        uint32_t total_length = 0;
+        uint32_t payload_length = 0;
+        memcpy(&type, flash->bytes + offset + 4U, sizeof(type));
+        memcpy(&total_length, flash->bytes + offset + 8U, sizeof(total_length));
+        memcpy(&payload_length, flash->bytes + offset + 12U, sizeof(payload_length));
+        if (total_length == 0 || total_length > journal->bank_size - offset) break;
+        if (type == 2U && payload_length >= 9U) {
+            uint8_t state = 0;
+            memcpy(&state, flash->bytes + offset + 32U + 8U, sizeof(state));
+            if (state == GREENHOUSE_TELEMETRY_RECORD_WAITING_FOR_PUBACK) {
+                flash->bytes[offset + 32U] &= 0xFEU;
+                corrupted = true;
+                break;
+            }
+        }
+        offset += total_length;
+    }
+    assert(corrupted);
+
+    free(journal);
+    journal = calloc(1, sizeof(*journal));
+    assert(journal != NULL);
+    init_journal(journal, flash);
+    greenhouse_telemetry_queue_record_t pending;
+    assert(greenhouse_telemetry_journal_next_pending(journal, &pending) == ESP_OK);
+    assert(pending.record_id == id);
+    assert(pending.state == GREENHOUSE_TELEMETRY_RECORD_RETRY_PENDING);
+    greenhouse_telemetry_queue_stats_t stats;
+    assert(greenhouse_telemetry_journal_stats(journal, &stats) == ESP_OK);
+    assert(stats.pending_count == 1 && stats.recovered_corrupt_events == 1);
+
+    free(journal);
+    journal = calloc(1, sizeof(*journal));
+    assert(journal != NULL);
+    init_journal(journal, flash);
+    assert(greenhouse_telemetry_journal_next_pending(journal, &pending) == ESP_OK);
+    assert(pending.record_id == id);
+    assert(pending.state == GREENHOUSE_TELEMETRY_RECORD_RETRY_PENDING);
+    assert(greenhouse_telemetry_journal_stats(journal, &stats) == ESP_OK);
+    assert(stats.recovered_corrupt_events == 0);
+    free(journal);
+    free(flash);
+}
+
+static void test_wear_level_page_boundary_io_is_split(void)
+{
+    fake_flash_t *flash = malloc(sizeof(*flash));
+    greenhouse_telemetry_journal_t *journal = calloc(1, sizeof(*journal));
+    assert(flash != NULL && journal != NULL);
+    init_flash(flash);
+    flash->reject_page_crossing = true;
+    flash->io_boundary_size = 512;
+
+    /* Model the active 512-byte safe Wear Levelling configuration and reject
+     * any individual I/O that crosses a logical sector boundary. */
+    const greenhouse_telemetry_journal_io_t io = {
+        .context = flash,
+        .size = FLASH_SIZE,
+        .sector_size = 512,
+        .read = fake_read,
+        .write = fake_write,
+        .erase = fake_erase,
+    };
+    assert(greenhouse_telemetry_journal_init(journal, &io) == ESP_OK);
+
+    char payload[220];
+    memset(payload, 'x', sizeof(payload));
+    uint64_t id = 0;
+    for (unsigned int index = 0; index < 8; ++index) {
+        char preceding_payload[201];
+        memset(preceding_payload, (int)('a' + index), sizeof(preceding_payload));
+        char message_id[37];
+        snprintf(message_id, sizeof(message_id), "550e8400-e29b-41d4-a716-%012x", index + 1U);
+        assert(greenhouse_telemetry_journal_enqueue(journal, message_id,
+            "2026-12-11T00:00:00.000Z", preceding_payload,
+            sizeof(preceding_payload), &id) == ESP_OK);
+    }
+    /* The repeated writes cross several logical-sector boundaries. */
+    assert(greenhouse_telemetry_journal_enqueue(journal,
+        "550e8400-e29b-41d4-a716-000000000009", "2026-12-11T00:00:00.009Z",
+        payload, sizeof(payload), &id) == ESP_OK);
+
+    free(journal);
+    journal = calloc(1, sizeof(*journal));
+    assert(journal != NULL);
+    assert(greenhouse_telemetry_journal_init(journal, &io) == ESP_OK);
+    char restored[sizeof(payload) + 1];
+    size_t restored_length = 0;
+    assert(greenhouse_telemetry_journal_read_payload(
+        journal, id, restored, sizeof(restored), &restored_length) == ESP_OK);
+    assert(restored_length == sizeof(payload));
+    assert(memcmp(restored, payload, sizeof(payload)) == 0);
     free(journal);
     free(flash);
 }
@@ -817,6 +1003,9 @@ int main(void)
     test_reboot_converts_inflight_to_retry();
     test_fixed_expiration_survives_reboot_and_terminal_commit();
     test_storage_write_failure_and_committed_crc_corruption();
+    test_silent_flash_write_corruption_is_not_committed();
+    test_corrupt_state_history_replays_record_safely();
+    test_wear_level_page_boundary_io_is_split();
     test_partial_record_header_is_not_published();
     test_enqueue_and_state_event_write_fault_boundaries();
     test_message_id_identity_is_independent_of_recorded_at();
@@ -825,6 +1014,6 @@ int main(void)
     test_byte_capacity_reserves_terminal_ack();
     test_four_hour_capacity_and_large_live_set_compaction();
     test_compaction_and_recovery_after_interrupted_bank_switch();
-    puts("PASS: durable journal persistence, reboot, terminal outcomes, torn writes, capacity, and compaction recovery");
+    puts("PASS: durable journal persistence, reboot, terminal outcomes, torn writes, page-boundary I/O, capacity, and compaction recovery");
     return 0;
 }

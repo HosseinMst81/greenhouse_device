@@ -28,7 +28,7 @@ integration.
 | 1 | AM2301 / DHT21 | INITIAL PHYSICAL TEST PASSED; EXTENDED ACCEPTANCE PENDING | Owner-reported two consecutive physical readings on GPIO4 were valid and traversed the durable journal, MQTT PUBACK, backend terminal `DONE` ACK and committed journal retirement. Extended stability, independent accuracy and production readiness are not established. |
 | 2 | DS18B20 | BUILD_VERIFIED; BLOCKED_PENDING_PULLUP_RESISTOR | Reusable RMT-backed 1-Wire/DS18B20 component and isolated serial test app use the same driver. Production and test-app builds pass on ESP-IDF 6.1.1; the final test image is 175,120 bytes (`0x2AC10`) and its partition table is byte-identical to production. GPIO32 is the firmware-audited candidate; board connector exposure still needs owner confirmation. Physical testing is blocked because the required external 4.7 kΩ pull-up resistor is not currently available. |
 | 3 | Substrate moisture sensor | NOT_STARTED | Exact sensor model and electrical interface required. |
-| 4 | 2.8-inch touchscreen | NOT_STARTED | Exact board, display controller and touch controller required. |
+| 4 | ESP32-2432S028 touchscreen board | SOFTWARE_TEST_APP_BUILD_VERIFIED; PHYSICAL_TEST_PENDING | Nikushop product photos identify the ESP32-2432S028 family. Family documentation supports ILI9341 TFT + XPT2046 touch and candidate GPIOs. Isolated ESP-IDF 6.1.1 serial test app builds; 0x30160-byte image fits the existing factory partition and its partition table is byte-identical to production. Delivered-board revision/controller and physical rendering/touch remain unverified. |
 | 5 | Four-channel relay module | NOT_STARTED | Exact board electrical specifications required. |
 | 6 | SIM800C | NOT_STARTED | Power supply and UART/logic-level validation required. |
 | 7 | LM2596 | NOT_STARTED | Exact module and measured output requirements required. |
@@ -147,3 +147,68 @@ confirm GPIO32 is exposed and unused on the actual board; the phase can then
 move to `READY_FOR_HARDWARE_TEST`. After the owner performs the test, submit the
 actual serial logs for acceptance before marking `HARDWARE_TEST_PASSED`. Do not
 proceed to Phase 3 until the owner accepts the DS18B20 hardware test.
+
+### Phase 4 — ESP32-2432S028 touchscreen test application
+
+The selected Nikushop product is the integrated **ESP32-2432S028** development
+board, not a passive TFT module for the existing greenhouse ESP32. The product
+photos show the `ESP32-2432S028` PCB silkscreen, an ESP32 module, CH340C USB
+serial bridge, microSD socket and integrated resistive touchscreen. The vendor
+listing describes a 2.8-inch 240 × 320 display. This is product-listing and
+photograph evidence, not inspection of the delivered unit.
+
+The matching family V0.1 schematic identifies an XPT2046 resistive-touch IC
+and the following **candidate** connections: touch SCLK GPIO25, CS GPIO33,
+MOSI GPIO32, MISO GPIO39 and IRQ GPIO36; TFT SCLK GPIO14, MOSI GPIO13,
+MISO GPIO12, CS GPIO15, D/C GPIO2, reset tied to the ESP32 EN/reset net, and
+backlight enable GPIO21. ESP3D's board-family documentation identifies the
+original 2432S028R TFT as ILI9341. The retailer's `ESP32-2432S028` marking lacks
+the `R` suffix, so the fitted controller is a strong family match but remains
+provisional pending inspection of the delivered unit. XPT2046 is identified
+by the matching family schematic and board references, also subject to physical
+confirmation.
+
+The family schematic shows a 25Q32 SPI flash IC (32 Mbit = 4 MiB), while the
+retailer listing claims 32 MB. Treat the retailer capacity claim as unverified
+and do not change this repository's 4 MiB partition layout or flash settings
+based on that listing. The schematic also shows separate 3.3 V ESP32 and TFT
+regulators, a 5 V input path, microSD SPI, RGB LED, photoresistor and audio
+amplifier. These peripherals occupy GPIOs and affect available pins.
+
+This board contains its own ESP32. The intended production topology remains
+undecided: standalone HMI/controller replacement versus a second HMI processor
+linked to the existing greenhouse ESP32. The test app is intentionally a
+standalone bring-up image and does not decide that product architecture. The
+family schematic routes the 4-pin power/serial connector's TX/RX to UART0; do
+not use it as an independent free UART or connect it to the existing controller
+until connector orientation, logic levels, UART routing and power are verified.
+
+An isolated test project now exists at
+`examples/hardware/esp32_2432s028_test/`. It uses Espressif `esp_lcd` with
+`espressif/esp_lcd_ili9341` 2.1.0 and `atanisoft/esp_lcd_touch_xpt2046` 1.0.6.
+It renders red/green/blue/white/black fields, geometry and text, then polls
+XPT2046 and logs averaged raw 12-bit coordinates over UART0. It does not start
+Wi-Fi, MQTT, telemetry, backend or production application services. The
+standalone build passed on ESP-IDF 6.1.1; image size is `0x30160` bytes
+(87% of the existing `0x180000` factory partition remains free). Its generated
+partition table is byte-identical to the production build. This is compile and
+layout evidence only; no board has been flashed or physically tested.
+
+The test app deliberately uses a 4 MiB flash configuration matching the
+repository partition map and ignores generated build/sdkconfig/managed
+components. Do not flash until the delivered PCB/controller and actual flash
+capacity are confirmed. No production source, production sdkconfig, partition
+table, NVS or telemetry journal was modified.
+
+**Physical acceptance blockers:**
+
+- Photograph the delivered board front and back, including PCB revision and
+  markings on the TFT/controller IC if accessible.
+- Confirm the ILI9341 panel and XPT2046 touch controller, or revise the board
+  profile/driver if the shipped unit differs.
+- Confirm actual flash package marking/capacity; do not rely on the seller's
+  32 MB claim.
+- Confirm the intended one-controller or two-controller production topology.
+- Confirm connector pin order, 5 V supply capability, current budget and 3.3 V
+  logic before wiring or flashing.
+Reference material reviewed: the [Nikushop selected product listing](https://nikushop.com/product/%d9%86%d9%85%d8%a7%db%8c%d8%b4%da%af%d8%b1-2-8-%d9%84%d9%85%d8%b3%db%8c-%d8%a8%d8%b1-%d9%be%d8%a7%db%8c%d9%87-esp32/), [ESP32-2432S028 family V0.1 schematic](https://www.ardboard.com/downloads/ESP32_2432S028R_Schematics.pdf), and [ESP3D board notes](https://www.esp3d.io/esp3d-tft/version_1x/hardware/esp32/sunton-28-2432/). The schematic supports the touch and GPIO candidate mapping; ESP3D notes identify ILI9341 on the original 2432S028R family. Neither replaces inspection of the delivered unit.
