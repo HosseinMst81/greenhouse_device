@@ -1,26 +1,32 @@
 # DS18B20 Substrate-Temperature Bring-up
 
-**Phase:** DS18B20 substrate-temperature sensing
+**Phase:** DS18B20 substrate-temperature sensing and production telemetry integration
 **Firmware target:** Classic ESP32 (`CONFIG_IDF_TARGET=esp32`)
 **Framework:** ESP-IDF 6.1.1
-**Status:** `BUILD_VERIFIED` · `BLOCKED_PENDING_PULLUP_RESISTOR`
+**Status:** `PRODUCTION_SOFTWARE_INTEGRATED_BUILD_VERIFIED` · `PHYSICAL_TEMPERATURE_READING_CONFIRMED_ON_D18_GPIO18` · `END_TO_END_TELEMETRY_ACCEPTANCE_PENDING`
 
 This document is the focused implementation, wiring, test and acceptance guide
-for the DS18B20 phase. It does not authorize a physical test until the external
-pull-up resistor is installed and GPIO32 has been confirmed on the actual
-carrier board. A successful build is not hardware acceptance.
+for the DS18B20 phase. The owner has confirmed physical substrate-temperature
+readings with DATA connected to board pin D18 (ESP32 GPIO18). Durable Backend
+delivery and extended stability acceptance remain pending.
 
 ## 1. Scope and boundaries
 
-The phase adds a reusable DS18B20 1-Wire driver and an isolated serial test
-application. The test application discovers supported sensors, prints their
-64-bit ROM addresses, requests temperature conversions and reports each
-reading or its error every five seconds.
+The phase adds a reusable DS18B20 1-Wire driver, an isolated serial test
+application, and an optional production sampling adapter. The test application
+discovers supported sensors, prints their 64-bit ROM addresses, requests
+temperature conversions and reports each reading or its error every five
+seconds. The production physical provider samples AM2301 on GPIO4 and, when one
+valid DS18B20 is present on the configured GPIO, adds `temp_probe_1` to the same
+durable telemetry batch.
 
-The driver is deliberately separate from sampling, telemetry, persistence,
-networking and backend concerns. The standalone test does **not** start Wi-Fi,
-MQTT, HTTP, backend communication, NVS access or the durable telemetry
-journal. No production sensor-provider integration is claimed by this phase.
+The low-level driver remains separate from sampling, telemetry, persistence,
+networking and backend concerns. The sampling adapter owns optional integration
+and maps exactly one discovered probe to `temp_probe_1`. If the probe is absent,
+ambiguous (more than one device), or returns an invalid reading, the adapter
+omits that metric and preserves valid AM2301 temperature/humidity telemetry.
+The standalone test does **not** start Wi-Fi, MQTT, HTTP, backend communication,
+NVS access or the durable telemetry journal.
 
 The following remain out of scope:
 
@@ -34,23 +40,39 @@ The following remain out of scope:
 | Function | ESP32 GPIO | Decision |
 | --- | ---: | --- |
 | AM2301 DATA | GPIO4 | Existing owner-tested assignment; keep reserved. |
-| DS18B20 DATA | GPIO32 | Firmware-audited candidate selected for this phase. |
+| DS18B20 DATA | GPIO18 (board label D18) | Owner-confirmed physical connection; local `sdkconfig` selects GPIO18. |
 | GPIO output bench | GPIO13 | Reserved by the local bench profile. |
 | UART0 | GPIO1 / GPIO3 | Keep available for programming and serial logs. |
 | SPI flash | GPIO6–GPIO11 | Reserved by the module; never allocate. |
 | Strapping pins | GPIO0, GPIO2, GPIO5, GPIO12, GPIO15 | Avoid circuits that can alter reset-time levels. |
 
-GPIO32 is bidirectional and output-capable on the classic ESP32 and is not one
-of the listed strapping, UART0 or SPI-flash pins. This is a firmware-level
-assessment only: the exact carrier-board model and connector pinout are not
-recorded. Before wiring, confirm that the board exposes GPIO32 and that no
-on-board peripheral or external circuit already uses it. Do not infer connector
-labels from the ESP32 chip family.
+GPIO18 is a general-purpose bidirectional GPIO on the classic ESP32. The owner
+has connected the probe to board pin D18 and confirmed temperature readings.
+The exact carrier-board model and complete connector pinout are still not
+recorded; retain the board-specific D18/GPIO18 mapping in the local configuration.
 
 The component rejects known-reserved pins including GPIO4 and GPIO13. Its
-GPIO32 default can be changed in the standalone test project's Kconfig, but do
-not choose another pin without repeating the board and firmware ownership
-audit.
+`CONFIG_GREENHOUSE_DS18B20_DATA_GPIO` Kconfig default is GPIO32 and is shared by
+the production adapter and standalone test app. This device's ignored local
+`sdkconfig` overrides it with GPIO18 (`CONFIG_GREENHOUSE_DS18B20_DATA_GPIO=18`).
+Do not copy that override to another board without checking its pinout.
+
+The production `greenhouse_sampling` component now depends on this driver.
+When `CONFIG_GREENHOUSE_SENSOR_PROVIDER_PHYSICAL` is selected, startup initializes
+AM2301 first and then attempts to initialize the optional DS18B20 bus using
+`CONFIG_GREENHOUSE_DS18B20_DATA_GPIO` (GPIO18 on the owner's device; default GPIO32).
+A DS18B20 bus-init or
+per-cycle probe failure does not disable AM2301 sampling. Exactly one valid
+device maps to `temp_probe_1`; zero or multiple devices are omitted rather than
+being assigned an ambiguous metric identity. The batch validator accepts the
+optional `temp_probe_1` alongside the required AM2301 metrics and the existing
+optional CO₂ metric. The telemetry journal, packet identity, ACK and retirement
+logic are unchanged.
+
+The Backend already registers `temp_probe_1` as a Celsius gauge with the broad
+DS18B20 physical range (-55 °C to 125 °C). The application presents it as
+**Substrate temperature** in the environmental overview and historical probe
+channels.
 
 ## 3. Electrical wiring — mandatory pull-up
 
@@ -60,19 +82,16 @@ Use a three-wire DS18B20 probe powered from 3.3 V:
 | --- | --- |
 | VDD (commonly red) | ESP32 3V3 |
 | GND (commonly black) | ESP32 GND |
-| DQ / DATA (commonly yellow) | ESP32 GPIO32 |
+| DQ / DATA (commonly yellow) | ESP32 GPIO18 (board label D18 on the owner's device) |
 | External pull-up | **4.7 kΩ between DQ/DATA and 3V3** |
 
 Wire colors are conventions, not proof. Confirm the actual probe pinout from
 its markings or datasheet before connecting it. Connect all grounds together.
 Never pull the 1-Wire data line up to 5 V.
 
-**Safety gate: Do not power or test without the external resistor.**
-
 The internal ESP32 pull-up enabled by the driver is only an assist. It is not a
-replacement for the required external 4.7 kΩ resistor. The resistor is currently
-unavailable, so physical testing remains blocked. Do not connect/power the probe
-for this test until the resistor is installed and GPIO32 exposure is confirmed.
+replacement for the required external 4.7 kΩ resistor. Use the external pull-up
+between DATA and 3V3; never pull DATA up to 5 V.
 
 ## 4. Firmware implementation
 
@@ -125,16 +144,22 @@ recorded test image is 175,120 bytes (`0x2AC10`), which fits that application
 slot. The test project's generated partition table was compared byte-for-byte
 with the production partition table and was identical.
 
-Build verification proves compilation/linking and image fit only. It does not
-prove GPIO32 is physically routed, that the wiring is correct, or that a sensor
-is present or accurate.
+Build verification proves compilation/linking and image fit only. The owner has
+separately confirmed a physical DS18B20 temperature reading on D18/GPIO18; this
+does not establish calibrated accuracy or long-duration stability.
+
+The production firmware was also built with ESP-IDF 6.1.1 after the provider
+integration. The application image is 1,059,888 bytes (`0x102C30`) in the
+existing `0x180000`-byte factory slot, leaving 512,976 bytes (33%) free. This
+was a build only; no firmware was flashed as part of this change.
 
 ## 6. Safe app-only flash and serial test
 
-Proceed only after both prerequisites are met:
+The owner has already confirmed a working physical temperature reading on D18.
+For repeatable acceptance and any new board, verify the following before use:
 
 1. Install the external 4.7 kΩ resistor from DATA to 3V3 and verify the wiring.
-2. Confirm GPIO32 is exposed and unused on the exact carrier board.
+2. Confirm the selected GPIO is exposed and unused on the exact carrier board.
 
 Then, with the correct serial port substituted, write **only** the application
 image at `0x10000`:
@@ -185,22 +210,26 @@ standalone test image by mistake.
 
 A successful physical test should include:
 
-1. `DS18B20 1-Wire bus initialized on GPIO32`.
+1. `Optional DS18B20 substrate probe enabled on GPIO18` and
+   `DS18B20 1-Wire bus initialized on GPIO18`.
 2. At least one `Discovered DS18B20` message with a stable 64-bit ROM address.
-3. Repeated valid `substrate_temperature=... C status=VALID` readings.
-4. No recurring CRC, bus, disconnect or invalid-reading errors during the
+3. Repeated `DS18B20 substrate probe ROM=... temperature=...C status=VALID`
+   and sampling `substrate_temp=...C` records.
+4. A durable telemetry batch containing `temp_probe_1`, followed by the
+   matching backend terminal `DONE` acknowledgement and journal retirement.
+5. No recurring CRC, bus, disconnect or invalid-reading errors during the
    agreed observation period.
 
 If no sensor is found, stop and check probe pinout, 3V3, common ground, DATA
-routing, resistor placement/value and GPIO32 exposure. Do not compensate for a
-missing external resistor by relying on the internal pull-up or by changing to
-5 V.
+routing, resistor placement/value and selected GPIO exposure. Do not compensate
+for a missing external resistor by relying on the internal pull-up or by changing
+to 5 V.
 
 ## 8. Acceptance record and next gate
 
 Record the following with the physical test evidence:
 
-- Carrier-board vendor/model/revision and the source confirming GPIO32 routing.
+- Carrier-board vendor/model/revision and the source confirming D18/GPIO18 routing.
 - DS18B20 probe model and verified pinout.
 - Resistor value and measured/confirmed placement between DATA and 3V3.
 - Firmware commit, ESP-IDF version, test image and serial port.
@@ -212,12 +241,14 @@ Current phase state:
 | Gate | State |
 | --- | --- |
 | Driver and standalone app implemented | Complete |
+| Production sampling adapter and `temp_probe_1` telemetry integration | Build verified |
+| Application substrate-temperature overview, labels and historical channel | 200 frontend tests, ESLint, TypeScript and production build passed |
 | ESP-IDF 6.1.1 standalone build | Verified |
 | Partition table compatibility and app slot fit | Verified |
-| External 4.7 kΩ pull-up installed | **Pending** |
-| GPIO32 carrier-board exposure confirmed | **Pending** |
-| Physical serial test | **Not run / blocked** |
-| Owner acceptance | **Pending** |
+| Owner-confirmed physical DS18B20 reading on D18 / GPIO18 | **Confirmed** |
+| Local firmware configuration selects GPIO18 | **Confirmed (`sdkconfig`)** |
+| Durable telemetry containing `temp_probe_1` reaches Backend and receives terminal `DONE` | **Pending evidence** |
+| Extended stability and measurement accuracy acceptance | **Pending** |
 | Substrate-moisture phase | **Do not start until DS18B20 is accepted** |
 
 Only the project owner can accept the physical result and authorize the next
