@@ -84,3 +84,4 @@ Desktop.ini
 
 # Local ESP-IDF review build output
 /build-ds18b20-review/
+/build-recovery-debug/
