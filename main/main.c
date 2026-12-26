@@ -49,13 +49,6 @@ void app_main(void)
     }
 
     ESP_ERROR_CHECK(greenhouse_mqtt_validate_local_config());
-    const esp_err_t queue_error = greenhouse_telemetry_prepare();
-    if (queue_error != ESP_OK) {
-        ESP_LOGE(TAG, "Persistent telemetry queue could not be recovered: %s (0x%x)",
-                 esp_err_to_name(queue_error), (unsigned int)queue_error);
-        return;
-    }
-
     ESP_ERROR_CHECK(greenhouse_wifi_init());
     ESP_ERROR_CHECK(greenhouse_wifi_start());
     ESP_ERROR_CHECK(greenhouse_wifi_scan());
@@ -122,11 +115,18 @@ void app_main(void)
                  esp_err_to_name(connection_error), (unsigned int)connection_error);
     }
 
+    esp_err_t queue_error = greenhouse_telemetry_prepare();
+    while (queue_error != ESP_OK) {
+        ESP_LOGE(TAG, "Telemetry storage is unavailable: %s (0x%x); Wi-Fi/MQTT diagnostics remain active, telemetry publishing and sampling are paused. The partition will not be erased. Retrying recovery in 30 seconds.",
+                 esp_err_to_name(queue_error), (unsigned int)queue_error);
+        vTaskDelay(pdMS_TO_TICKS(30000));
+        queue_error = greenhouse_telemetry_prepare();
+    }
+
     const esp_err_t telemetry_start_error = greenhouse_telemetry_start();
     if (telemetry_start_error != ESP_OK) {
-        ESP_LOGE(TAG, "Durable telemetry service failed to start: %s (0x%x)",
+        ESP_LOGE(TAG, "Durable telemetry service failed to start: %s (0x%x); sampling remains disabled",
                  esp_err_to_name(telemetry_start_error), (unsigned int)telemetry_start_error);
-        greenhouse_mqtt_stop();
         return;
     }
 
