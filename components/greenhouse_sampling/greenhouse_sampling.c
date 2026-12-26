@@ -22,7 +22,7 @@ static TaskHandle_t s_sampling_task;
 
 static double reading_value(const greenhouse_sensor_batch_t *batch, const char *metric)
 {
-    for (size_t index = 0; index < batch->count && index < 3; ++index) {
+    for (size_t index = 0; index < batch->count && index < 4; ++index) {
         if (batch->readings[index].metric != NULL &&
             strcmp(batch->readings[index].metric, metric) == 0) {
             return batch->readings[index].value;
@@ -64,7 +64,22 @@ static void sampling_task(void *argument)
         } else {
             const bool valid = greenhouse_sensor_batch_is_complete_and_valid(&batch);
             const double co2_ppm = reading_value(&batch, "co2_level");
-            if (isfinite(co2_ppm)) {
+            const double substrate_temperature = reading_value(&batch, "temp_probe_1");
+            if (isfinite(co2_ppm) && isfinite(substrate_temperature)) {
+                ESP_LOGI(TAG,
+                         "Acquisition cycle=%u recordedAt=%s temp_ambient_1=%.2fC humidity_ambient_1=%.2f%% co2_level=%.0fppm substrate_temp=%.2fC validation=%s",
+                         (unsigned int)cycle_number, recorded_at,
+                         reading_value(&batch, "temp_ambient_1"),
+                         reading_value(&batch, "humidity_ambient_1"), co2_ppm,
+                         substrate_temperature, valid ? "PASS" : "FAIL");
+            } else if (isfinite(substrate_temperature)) {
+                ESP_LOGI(TAG,
+                         "Acquisition cycle=%u recordedAt=%s temp_ambient_1=%.2fC humidity_ambient_1=%.2f%% co2_level=not-connected substrate_temp=%.2fC validation=%s",
+                         (unsigned int)cycle_number, recorded_at,
+                         reading_value(&batch, "temp_ambient_1"),
+                         reading_value(&batch, "humidity_ambient_1"),
+                         substrate_temperature, valid ? "PASS" : "FAIL");
+            } else if (isfinite(co2_ppm)) {
                 ESP_LOGI(TAG,
                          "Acquisition cycle=%u recordedAt=%s temp_ambient_1=%.2fC humidity_ambient_1=%.2f%% co2_level=%.0fppm validation=%s",
                          (unsigned int)cycle_number, recorded_at,
@@ -73,7 +88,7 @@ static void sampling_task(void *argument)
                          valid ? "PASS" : "FAIL");
             } else {
                 ESP_LOGI(TAG,
-                         "Acquisition cycle=%u recordedAt=%s temp_ambient_1=%.2fC humidity_ambient_1=%.2f%% co2_level=not-connected validation=%s",
+                         "Acquisition cycle=%u recordedAt=%s temp_ambient_1=%.2fC humidity_ambient_1=%.2f%% co2_level=not-connected substrate_temp=not-connected validation=%s",
                          (unsigned int)cycle_number, recorded_at,
                          reading_value(&batch, "temp_ambient_1"),
                          reading_value(&batch, "humidity_ambient_1"),
@@ -83,7 +98,7 @@ static void sampling_task(void *argument)
                 ESP_LOGW(TAG, "Acquisition cycle=%u skipped: required sensor batch is incomplete, stale, invalid or non-finite",
                          (unsigned int)cycle_number);
             } else {
-                greenhouse_telemetry_reading_t readings[3];
+                greenhouse_telemetry_reading_t readings[4];
                 for (size_t index = 0; index < batch.count; ++index) {
                     readings[index] = (greenhouse_telemetry_reading_t){
                         .metric = batch.readings[index].metric,
@@ -123,10 +138,10 @@ esp_err_t greenhouse_sampling_start(void)
 #endif
         return ESP_OK;
     }
-#if CONFIG_GREENHOUSE_SENSOR_PROVIDER_PHYSICAL
-    const esp_err_t sensor_init_error = greenhouse_am2301_init();
+#if CONFIG_GREENHOUSE_SENSOR_PROVIDER_PHYSICAL && !CONFIG_GREENHOUSE_TELEMETRY_ENABLE_SIMULATED_SENSORS
+    const esp_err_t sensor_init_error = greenhouse_am2301_sensor_provider_init();
     if (sensor_init_error != ESP_OK) {
-        ESP_LOGE(TAG, "AM2301 physical provider initialization failed: %s (0x%x)",
+        ESP_LOGE(TAG, "Physical sensor provider initialization failed: %s (0x%x)",
                  esp_err_to_name(sensor_init_error), (unsigned int)sensor_init_error);
         return sensor_init_error;
     }
