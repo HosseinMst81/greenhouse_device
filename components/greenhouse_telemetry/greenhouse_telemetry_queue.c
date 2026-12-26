@@ -86,6 +86,10 @@ esp_err_t greenhouse_telemetry_queue_init(void)
     if (stats.recovered_torn_tail) {
         ESP_LOGW(TAG, "Recovered committed queue records before an interrupted tail write; compaction will reclaim the damaged tail");
     }
+    if (stats.recovered_corrupt_events > 0) {
+        ESP_LOGW(TAG, "Recovered queue with %u corrupt journal event(s) isolated; intact records remain available",
+                 (unsigned int)stats.recovered_corrupt_events);
+    }
     greenhouse_telemetry_queue_record_t *records = calloc(
         GREENHOUSE_TELEMETRY_QUEUE_MAX_RECORDS, sizeof(*records));
     size_t record_count = 0;
