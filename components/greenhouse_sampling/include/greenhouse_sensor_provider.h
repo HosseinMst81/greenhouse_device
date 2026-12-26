@@ -20,7 +20,7 @@ typedef struct {
 } greenhouse_sensor_reading_t;
 
 typedef struct {
-    greenhouse_sensor_reading_t readings[3];
+    greenhouse_sensor_reading_t readings[4];
     size_t count;
 } greenhouse_sensor_batch_t;
 
@@ -36,6 +36,9 @@ const greenhouse_sensor_provider_t *greenhouse_sensor_provider_get(void);
 
 /** Return the physical AM2301 provider when it is selected in Kconfig. */
 const greenhouse_sensor_provider_t *greenhouse_am2301_sensor_provider_get(void);
+
+/** Initialize AM2301 and the optional DS18B20 substrate probe. */
+esp_err_t greenhouse_am2301_sensor_provider_init(void);
 
 /** Validate the exact required metric set and finite, fresh, valid readings. */
 bool greenhouse_sensor_batch_is_complete_and_valid(const greenhouse_sensor_batch_t *batch);
