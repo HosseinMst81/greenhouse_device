@@ -18,6 +18,9 @@ test -n "$delay_line" && test -n "$provider_line"
 test "$delay_line" -lt "$provider_line"
 grep -q 'CONFIG_GREENHOUSE_TELEMETRY_SAMPLE_INTERVAL_SECONDS \* 1000U' "$sampling_file"
 grep -q 'greenhouse_sampling_advance_anchor(cycle_anchor, now, interval)' "$sampling_file"
+grep -q 'greenhouse_am2301_sensor_provider_init()' "$sampling_file"
+grep -q 'greenhouse_ds18b20' "$repo_root/components/greenhouse_sampling/CMakeLists.txt"
+grep -q 'temp_probe_1' "$repo_root/components/greenhouse_sampling/greenhouse_sensor_provider_am2301.c"
 ! grep -q 'greenhouse_telemetry_send_test_batch' "$sampling_file"
 
 grep -q 'default GREENHOUSE_SENSOR_PROVIDER_NONE' "$kconfig_file"
@@ -29,4 +32,4 @@ grep -q 'default n' "$mqtt_kconfig_file"
 grep -q '#if CONFIG_GREENHOUSE_MQTT_RUN_COMMISSIONING_VALIDATION' "$main_file"
 grep -q 'Commissioning validation disabled by build configuration' "$main_file"
 
-echo 'PASS: automatic sampling is wired into startup, waits before first acquisition, uses configured monotonic scheduling, and leaves production provider selection safe'
+echo 'PASS: automatic sampling initializes the physical AM2301/optional DS18B20 provider, waits before first acquisition, uses configured monotonic scheduling, and leaves production provider selection safe'
