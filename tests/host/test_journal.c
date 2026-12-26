@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,6 +17,7 @@ typedef struct {
     int operation_count;
     size_t partial_write_bytes;
     size_t partial_erase_bytes;
+    bool reject_page_crossing;
 } fake_flash_t;
 
 static greenhouse_telemetry_journal_t *s_offline_expiry_journal;
@@ -51,6 +53,9 @@ static esp_err_t fake_read(void *context, size_t offset, void *data, size_t leng
 {
     fake_flash_t *flash = context;
     if (offset > FLASH_SIZE || length > FLASH_SIZE - offset) return ESP_ERR_INVALID_SIZE;
+    if (flash->reject_page_crossing && length > SECTOR_SIZE - (offset % SECTOR_SIZE)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
     memcpy(data, flash->bytes + offset, length);
     return ESP_OK;
 }
@@ -59,6 +64,9 @@ static esp_err_t fake_write(void *context, size_t offset, const void *data, size
 {
     fake_flash_t *flash = context;
     if (offset > FLASH_SIZE || length > FLASH_SIZE - offset) return ESP_ERR_INVALID_SIZE;
+    if (flash->reject_page_crossing && length > SECTOR_SIZE - (offset % SECTOR_SIZE)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
     const uint8_t *source = data;
     const size_t write_length = should_fail(flash) && flash->partial_write_bytes < length
                                     ? flash->partial_write_bytes : length;
@@ -408,6 +416,58 @@ static void test_storage_write_failure_and_committed_crc_corruption(void)
     };
     assert(greenhouse_telemetry_journal_init(journal, &io) == ESP_ERR_INVALID_RESPONSE);
     assert(flash->bytes[found] != 0xFF);
+    free(journal);
+    free(flash);
+}
+
+static void test_wear_level_page_boundary_io_is_split(void)
+{
+    fake_flash_t *flash = malloc(sizeof(*flash));
+    greenhouse_telemetry_journal_t *journal = calloc(1, sizeof(*journal));
+    assert(flash != NULL && journal != NULL);
+    init_flash(flash);
+    flash->reject_page_crossing = true;
+
+    /* Model the production Wear Levelling API: 512-byte logical sectors over
+     * 4096-byte physical pages, and reject any individual I/O spanning a page. */
+    const greenhouse_telemetry_journal_io_t io = {
+        .context = flash,
+        .size = FLASH_SIZE,
+        .sector_size = 512,
+        .read = fake_read,
+        .write = fake_write,
+        .erase = fake_erase,
+    };
+    assert(greenhouse_telemetry_journal_init(journal, &io) == ESP_OK);
+
+    char payload[220];
+    memset(payload, 'x', sizeof(payload));
+    uint64_t id = 0;
+    for (unsigned int index = 0; index < 8; ++index) {
+        char preceding_payload[201];
+        memset(preceding_payload, (int)('a' + index), sizeof(preceding_payload));
+        char message_id[37];
+        snprintf(message_id, sizeof(message_id), "550e8400-e29b-41d4-a716-%012x", index + 1U);
+        assert(greenhouse_telemetry_journal_enqueue(journal, message_id,
+            "2026-12-11T00:00:00.000Z", preceding_payload,
+            sizeof(preceding_payload), &id) == ESP_OK);
+    }
+    /* This event's aligned metadata+packet write begins at 0xE70 and crosses
+     * the 0x1000 page boundary, matching the geometry of the field corruption. */
+    assert(greenhouse_telemetry_journal_enqueue(journal,
+        "550e8400-e29b-41d4-a716-000000000009", "2026-12-11T00:00:00.009Z",
+        payload, sizeof(payload), &id) == ESP_OK);
+
+    free(journal);
+    journal = calloc(1, sizeof(*journal));
+    assert(journal != NULL);
+    assert(greenhouse_telemetry_journal_init(journal, &io) == ESP_OK);
+    char restored[sizeof(payload) + 1];
+    size_t restored_length = 0;
+    assert(greenhouse_telemetry_journal_read_payload(
+        journal, id, restored, sizeof(restored), &restored_length) == ESP_OK);
+    assert(restored_length == sizeof(payload));
+    assert(memcmp(restored, payload, sizeof(payload)) == 0);
     free(journal);
     free(flash);
 }
@@ -817,6 +877,7 @@ int main(void)
     test_reboot_converts_inflight_to_retry();
     test_fixed_expiration_survives_reboot_and_terminal_commit();
     test_storage_write_failure_and_committed_crc_corruption();
+    test_wear_level_page_boundary_io_is_split();
     test_partial_record_header_is_not_published();
     test_enqueue_and_state_event_write_fault_boundaries();
     test_message_id_identity_is_independent_of_recorded_at();
@@ -825,6 +886,6 @@ int main(void)
     test_byte_capacity_reserves_terminal_ack();
     test_four_hour_capacity_and_large_live_set_compaction();
     test_compaction_and_recovery_after_interrupted_bank_switch();
-    puts("PASS: durable journal persistence, reboot, terminal outcomes, torn writes, capacity, and compaction recovery");
+    puts("PASS: durable journal persistence, reboot, terminal outcomes, torn writes, page-boundary I/O, capacity, and compaction recovery");
     return 0;
 }
