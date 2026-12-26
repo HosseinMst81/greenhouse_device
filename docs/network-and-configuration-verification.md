@@ -1,0 +1,185 @@
+# Network, port and firmware configuration verification
+
+Use this checklist when commissioning the ESP32 against the local development
+Backend. It verifies the host, Docker port publication, firmware build settings
+and the table actually stored on the ESP32. Keep credentials private; the
+commands below deliberately avoid printing the Device API key or Wi-Fi password.
+
+## Current development endpoint
+
+The checked local configuration currently uses:
+
+| Service | Firmware setting | Host listener / container mapping |
+| --- | --- | --- |
+| Backend health | `CONFIG_GREENHOUSE_HTTP_BASE_URL=http://10.51.7.113:3001` | Host TCP `3001` |
+| MQTT over TLS | `CONFIG_GREENHOUSE_MQTT_BROKER_HOST=10.51.7.113`, port `8883` | EMQX TCP `8883:8883` |
+| MQTT plain TCP | Not used by firmware | EMQX TCP `1883:1883` (diagnostic only) |
+| EMQX Dashboard | Not used by firmware | Host TCP `18083:18083` |
+| SNTP | `time.cloudflare.com` (current local test config; Kconfig default remains `pool.ntp.org`) | Outbound UDP `123` and DNS |
+
+On the host inspected for this report, `en0` owns `10.51.7.113`, the Backend
+answers `GET /livez` with `{"status":"ok"}`, Docker reports `greenhouse-emqx`
+healthy with `8883/tcp` published on `0.0.0.0:8883`, and a TLS handshake to
+`127.0.0.1:8883` verifies against the tracked Root CA. The live broker leaf
+certificate also contains the required `iPAddress` SAN `10.51.7.113`. The current
+local host port mappings are therefore present. These checks describe the host
+at the time they were run; repeat them after changing networks or restarting
+services.
+
+## 1. Activate the matching ESP-IDF environment
+
+Open a clean terminal (leave any unrelated `(venv)` activated by another
+project), then run:
+
+```bash
+source "$HOME/.espressif/v6.1.1/esp-idf/export.sh"
+idf.py --version
+python --version
+echo "$IDF_PATH"
+echo "$IDF_PYTHON_ENV_PATH"
+```
+
+Expected: ESP-IDF `v6.1.1`, `IDF_PATH` ending in
+`/.espressif/v6.1.1/esp-idf`, and `IDF_PYTHON_ENV_PATH` ending in
+`/.espressif/python_env/idf6.1_py3.14_env`. The older generated
+`~/.espressif/tools/activate_idf_v6.1.1.sh` on this host still activates
+`~/.espressif/tools/python/v6.1.1/venv`; that is the source of the interpreter
+warning in the reported terminal output. Use the framework's `export.sh`.
+If an existing `build/` directory was configured with the old interpreter,
+ESP-IDF will reject that CMake cache after switching environments. Preserve it
+and configure a fresh build directory, for example:
+
+```bash
+idf.py -B /tmp/greenhouse-device-build-verify build
+```
+
+## 2. Verify the host address and published ports
+
+```bash
+ipconfig getifaddr en0
+lsof -nP -iTCP:3001 -sTCP:LISTEN
+lsof -nP -iTCP:8883 -sTCP:LISTEN
+docker ps --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
+docker inspect greenhouse-emqx --format '{{json .NetworkSettings.Ports}} {{.State.Health.Status}}'
+curl -fsS http://127.0.0.1:3001/livez
+nc -vz 127.0.0.1 8883
+```
+
+The configured broker host and HTTP host must be reachable from the Wi-Fi
+network used by the ESP32. If the host address changes, update both settings in
+`idf.py menuconfig` and rebuild. `127.0.0.1` is only a host-side test address;
+the ESP32 must use the host's LAN address. Docker must publish the broker's
+container port `8883` to host port `8883`; an `EXPOSE` declaration alone is not
+enough.
+
+Verify the broker's CA chain from the host:
+
+```bash
+openssl s_client -connect 127.0.0.1:8883 \
+  -servername 10.51.7.113 \
+  -CAfile components/greenhouse_mqtt/certs/broker_ca.pem \
+  -verify_return_error -verify 4 </dev/null
+```
+
+Require `Verify return code: 0 (ok)`. The ESP32 also checks that the broker
+certificate SAN matches the configured IP/hostname. Keep that identity check
+enabled; a valid CA chain alone does not prove the endpoint identity.
+
+## 3. Verify the active firmware configuration and partition table
+
+From the firmware repository root:
+
+```bash
+grep -E '^(CONFIG_IDF_TARGET=|CONFIG_ESPTOOLPY_FLASHSIZE=|CONFIG_PARTITION_TABLE_CUSTOM_FILENAME=|CONFIG_WL_SECTOR_SIZE=|CONFIG_WL_SECTOR_MODE=|CONFIG_GREENHOUSE_HTTP_BASE_URL=|CONFIG_GREENHOUSE_MQTT_BROKER_HOST=|CONFIG_GREENHOUSE_MQTT_BROKER_PORT=|CONFIG_GREENHOUSE_TIME_SNTP_SERVER=)' sdkconfig
+idf.py -B /tmp/greenhouse-device-build-verify reconfigure
+python "$IDF_PATH/components/partition_table/gen_esp32part.py" \
+  --flash-size 4MB partitions.csv /tmp/greenhouse-partitions-expected.bin
+python "$IDF_PATH/components/partition_table/gen_esp32part.py" \
+  /tmp/greenhouse-partitions-expected.bin
+python "$IDF_PATH/components/partition_table/gen_esp32part.py" \
+  /tmp/greenhouse-device-build-verify/partition_table/partition-table.bin
+```
+
+The decoded expected and generated tables must agree with these fixed ranges:
+
+| Name | Offset | Size |
+| --- | ---: | ---: |
+| `nvs` | `0x9000` | `0x6000` |
+| `phy_init` | `0xF000` | `0x1000` |
+| `factory` | `0x10000` | `0x180000` |
+| `telemetry` | `0x190000` | `0x270000` |
+
+The current journal uses Wear Levelling with 512-byte logical sectors in safe
+mode (`CONFIG_WL_SECTOR_SIZE=512`, `CONFIG_WL_SECTOR_MODE=1`). Keep these settings
+stable across firmware updates while the telemetry partition contains data.
+Changing the Wear Levelling geometry changes how the same physical partition is
+interpreted. The firmware now logs the partition offset/size and active logical
+sector size at startup to make this visible.
+
+## 4. Verify what is actually flashed
+
+The build configuration proves what the next image will contain. Read the
+partition table from the board to verify what is currently installed:
+
+```bash
+python -m esptool --chip esp32 --port /dev/cu.usbserial-210 \
+  read-flash 0x8000 0x1000 /tmp/greenhouse-device-partition-table.bin
+python "$IDF_PATH/components/partition_table/gen_esp32part.py" \
+  /tmp/greenhouse-device-partition-table.bin
+```
+
+Compare that output with the table in section 3. The device boot log should also
+report a 4 MiB flash and the same four partitions. The firmware now reports the
+Wear Levelling sector size and telemetry partition geometry after mounting.
+
+Before investigating journal corruption, make a read-only raw backup of the
+entire telemetry partition:
+
+```bash
+python -m esptool --chip esp32 --port /dev/cu.usbserial-210 \
+  read-flash 0x190000 0x270000 /tmp/greenhouse-telemetry-before-recovery.bin
+shasum -a 256 /tmp/greenhouse-telemetry-before-recovery.bin
+```
+
+Keep this file private and safe. Do not erase, reformat, or overwrite the
+`telemetry` partition as a troubleshooting step. A committed event with a bad
+payload CRC cannot be reconstructed from the CRC; the partition image is needed
+for offline diagnosis and any possible salvage of unaffected records.
+
+## 5. Interpret the reported failure sequence
+
+`WIFI_REASON_NO_AP_FOUND` is reason `201`. The scan in the supplied log did see
+`POCO X5 Pro 5G` at strong signal, but association then failed. Check the phone
+hotspot is still enabled, uses 2.4 GHz compatibility mode, and retains the exact
+SSID/password. A scan result only proves that a beacon was visible; it does not
+prove successful association or DHCP. The firmware now retries after disconnect
+events so it can recover when the access point becomes available again.
+
+The original `pool.ntp.org` DNS error and MQTT `Host is unreachable` were
+downstream of the missing station IP. On the subsequent hardware run, Wi-Fi
+associated with `POCO X5 Pro 5G` (2.4 GHz, channel 1, WPA2) and received DHCP
+address `10.51.7.129`. The Backend health check returned HTTP 200 and the MQTT
+TLS connection was accepted by EMQX. This verifies the configured host address,
+HTTP port `3001`, MQTT TLS port `8883`, certificate trust and broker identity on
+the actual ESP32.
+
+SNTP DNS also succeeded, first for `pool.ntp.org` and then for the local test
+setting `time.cloudflare.com`, but the ESP32 received no UDP/123 replies from
+either server (reachability register `0x00`). The Mac host can reach Cloudflare
+NTP through its VPN interface (`utun4`); that is a different route from the
+ESP32's phone-hotspot path and does not prove that the hotspot forwards UDP/123.
+The remaining network blocker is therefore the hotspot/upstream UDP/123 path,
+not DNS, HTTP or MQTT. Retry on a Wi-Fi access point that permits outbound UDP
+port `123`, or explicitly allow NTP traffic through the hotspot/firewall.
+
+The journal CRC failure is independent of network connectivity. It persists on
+the flashed firmware because event 647's payload bytes are already erased in
+the original partition. The new page-bounded I/O fix prevents recurrence for
+new journal writes, but the old record still requires a separately approved
+salvage/recovery procedure.
+
+The journal CRC failure is independent of Wi-Fi. It means a committed event's
+stored bytes do not match its recorded checksum. Startup deliberately preserves
+the partition and stops telemetry recovery. The new diagnostic prints expected
+and calculated CRC values; capture those along with the raw partition backup
+before deciding on any recovery action.
