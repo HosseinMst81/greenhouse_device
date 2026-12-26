@@ -141,7 +141,7 @@ void app_main(void)
 #if CONFIG_GREENHOUSE_TELEMETRY_ENABLE_SIMULATED_SENSORS
              "synthetic-development"
 #elif CONFIG_GREENHOUSE_SENSOR_PROVIDER_PHYSICAL
-             "physical-am2301-dht21"
+             "physical-am2301-dht21+optional-ds18b20-substrate"
 #else
              "none"
 #endif
