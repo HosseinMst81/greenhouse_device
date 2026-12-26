@@ -21,8 +21,10 @@ it does not implement timing-critical 1-Wire signaling itself.
 
 The API serializes access to the bus. The component is independent of sampling,
 networking, telemetry and persistence. `CONFIG_GREENHOUSE_DS18B20_DATA_GPIO`
-defaults to GPIO32 for the current classic ESP32 board profile; verify that the
-pin is physically exposed and unused on the carrier board before wiring.
+defaults to GPIO32. The owner's current device overrides it to GPIO18 (board
+label D18) in the ignored local `sdkconfig`, where physical substrate-temperature
+readings have been confirmed. Verify the selected pin against the carrier-board
+pinout before using another board.
 
 Use a three-wire powered DS18B20 with a 4.7 kΩ external DQ-to-3V3 pull-up. The
 internal pull-up is only an assist. Do not use 5 V logic or infer the sensor
