@@ -1,9 +1,10 @@
 # Durable telemetry delivery and storage
 
 This document describes the implementation in the current device branch. The
-queue and journal are implemented and host-tested. Target-board flash behavior,
-Backend idempotency under replay, and physical power-loss recovery still require
-acceptance testing.
+queue and journal are implemented and host-tested. The ESP32-D0WD-V3 board has
+also booted the current firmware, recovered its 159 pending records, and
+completed MQTT connection, QoS 1 ACK subscription and broker PUBACK. Backend
+terminal ACK and physical power-loss recovery still require acceptance testing.
 
 ## Architecture
 
@@ -161,7 +162,29 @@ the local record ID. A DROP stores only its bounded reason string; raw ACK JSON 
 never written to Flash.
 
 On boot, the journal selects the newest valid committed bank, scans committed
-events, verifies integrity, and rebuilds in-memory record state. In-flight
+events, verifies integrity, and rebuilds in-memory record state. Event headers
+and commit markers must validate before their lengths are trusted. If an event
+has a valid header and commit marker but its payload CRC is wrong, recovery
+records the damaged event, skips it, and continues scanning later events. State
+events that refer to a record whose record event was lost are skipped as
+orphans. If a state event itself is damaged, later state events are skipped as
+well so an incomplete state history cannot trigger an invalid transition; any
+in-flight record is replayed from its last trusted state. Recovery then compacts
+all intact live records into the alternate
+bank and commits that bank before it becomes active. The previous bank remains
+available until a later compaction reuses it. The affected telemetry packet
+cannot be reconstructed and is reported as lost; intact packets remain
+deliverable. A damaged header or commit marker still stops scanning because the
+next event boundary cannot be trusted.
+
+Every new event's header and payload are read back and compared before its
+commit marker is written. This prevents a write that reports success while
+storing different bytes from becoming a committed event. The commit marker is
+also read back after writing. This detects immediate storage faults; it cannot
+prevent later physical flash failure or damage from power loss outside the
+Wear Levelling guarantees.
+
+In-flight
 `PUBLISHING`, `WAITING_FOR_PUBACK`, and `WAITING_FOR_BACKEND_ACK` records become
 `RETRY_PENDING`. `COMPLETED`, `DROPPED`, and `EXPIRED` records remain terminal. A torn
 uncommitted tail is not exposed as a valid record. Compaction writes a new bank,
@@ -344,6 +367,14 @@ successful synchronization automatically releases the telemetry time gate.
 Firmware correlates by device-specific topic and exact `messageId`. `recordedAt`
 is validated as canonical UTC sample time but is never used as packet identity.
 Only one packet is in flight to keep delivery and recovery deterministic.
+The MQTT event callback validates the ACK envelope and topic, then accepts only
+an ACK matching that active in-flight message ID. It reserves one queue slot for
+that message ID, so repeated copies of the same terminal ACK are discarded before
+they can fill the bounded handoff queue. The reservation remains active across
+publish retries and is cleared only after the terminal journal transition is
+committed. If the queue send itself fails, the reservation is released so a later
+duplicate can be tried again. A reboot clears the in-memory reservation; the
+durable record is then replayed and the Backend can return its idempotent ACK.
 
 The v3 journal intentionally fails closed on existing v2 banks. V2 metadata has
 no persisted expiration deadline and may contain full DROP diagnostics, so the
@@ -409,11 +440,11 @@ tests/host/run.sh
 
 The native tests cover protocol construction and ACK parsing, lifecycle
 transitions, journal persistence across simulated reboot, interrupted writes,
-CRC corruption detection, retry recovery, capacity and compaction. The journal
-tests also reject any individual read/write that crosses a 4096-byte physical
-page while exposing a 512-byte logical sector, exercising the same boundary
-geometry as the configured Wear Levelling mode. They do not execute the ESP-IDF
-Wear Levelling component or prove behavior on an ESP32.
+silent write corruption detection, committed-event CRC isolation, recovery of
+later intact records, reboot after compaction, capacity and compaction. The
+journal tests reject any individual read/write that crosses the configured
+512-byte logical-sector boundary. They do not execute the ESP-IDF Wear Levelling
+component or prove behavior on an ESP32.
 
 ### Wear Levelling page-boundary I/O
 
@@ -470,11 +501,13 @@ completed records were reclaimed during compaction. The older generation in
 bank 0 was not erased by this migration.
 
 The temporary allowlist and recovery Kconfig switch were removed from the
-production source immediately after the migration committed. Normal firmware
-therefore retains strict fail-closed CRC validation. The device was then
-rebooted with this normal build; without any salvage bypass, it selected the
-new generation and independently recovered the same 159 pending records. The
-full raw partition backup is retained at
+production source immediately after the migration committed. The current
+firmware also contains a general recovery path for future committed payload
+corruption: it skips the damaged event, continues scanning, and commits intact
+live records into the alternate bank. It still fails closed when an event header
+or commit marker is invalid because the next event boundary cannot be trusted.
+The device was rebooted with the current build and independently recovered the
+same 159 pending records. The full raw partition backup is retained at
 `~/Documents/greenhouse-telemetry-before-recovery-20261226.bin` (2,555,904 bytes,
 SHA-256 `22d5f261c5daf632d4253447a3068f867c928823f357e90038b52552c24c9d13`);
 keep this backup until post-migration acceptance is complete. Do not erase or
