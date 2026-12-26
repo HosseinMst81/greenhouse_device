@@ -152,6 +152,26 @@ static esp_err_t journal_io_write(
     return ESP_OK;
 }
 
+static esp_err_t journal_io_verify(
+    greenhouse_telemetry_journal_t *journal,
+    size_t offset,
+    const void *expected,
+    size_t length)
+{
+    const uint8_t *source = expected;
+    uint8_t actual[128];
+    while (length > 0) {
+        const size_t chunk = length < sizeof(actual) ? length : sizeof(actual);
+        const esp_err_t error = journal_io_read(journal, offset, actual, chunk);
+        if (error != ESP_OK) return error;
+        if (memcmp(actual, source, chunk) != 0) return ESP_FAIL;
+        offset += chunk;
+        source += chunk;
+        length -= chunk;
+    }
+    return ESP_OK;
+}
+
 static bool has_terminal_capacity(
     const greenhouse_telemetry_journal_t *journal,
     size_t new_payload_length)
@@ -220,6 +240,13 @@ static esp_err_t write_event(
         if (error != ESP_OK) return error;
     }
 
+    error = journal_io_verify(journal, absolute, &header, sizeof(header));
+    if (error != ESP_OK) return error;
+    if (payload_length > 0) {
+        error = journal_io_verify(journal, absolute + sizeof(header), payload, payload_length);
+        if (error != ESP_OK) return error;
+    }
+
     journal_commit_t commit = {
         .magic = JOURNAL_COMMIT_MAGIC,
         .value = JOURNAL_COMMIT_VALUE,
@@ -227,6 +254,9 @@ static esp_err_t write_event(
     };
     error = journal_io_write(journal, absolute + total_length - sizeof(commit),
                              &commit, sizeof(commit));
+    if (error != ESP_OK) return error;
+    error = journal_io_verify(journal, absolute + total_length - sizeof(commit),
+                              &commit, sizeof(commit));
     if (error != ESP_OK) return error;
     *next_offset = offset + total_length;
     return ESP_OK;
@@ -253,13 +283,18 @@ static esp_err_t write_bank_header(
     esp_err_t error = journal_io_write(journal, bank * journal->bank_size,
                                        &header, sizeof(header));
     if (error != ESP_OK) return error;
+    error = journal_io_verify(journal, bank * journal->bank_size,
+                              &header, sizeof(header));
+    if (error != ESP_OK) return error;
     journal_commit_t commit = {
         .magic = JOURNAL_COMMIT_MAGIC,
         .value = JOURNAL_COMMIT_VALUE,
         .event_id = generation,
     };
-    return journal_io_write(journal, bank * journal->bank_size + sizeof(header),
-                            &commit, sizeof(commit));
+    const size_t commit_offset = bank * journal->bank_size + sizeof(header);
+    error = journal_io_write(journal, commit_offset, &commit, sizeof(commit));
+    if (error != ESP_OK) return error;
+    return journal_io_verify(journal, commit_offset, &commit, sizeof(commit));
 }
 
 static bool bank_is_committed(
@@ -471,13 +506,23 @@ static esp_err_t scan_bank(
                      (unsigned long)header.payload_crc,
                      (unsigned long)crc32_bytes(payload, header.payload_length));
             free(payload);
-            return ESP_ERR_INVALID_RESPONSE;
+            if (header.type != JOURNAL_EVENT_RECORD && header.type != JOURNAL_EVENT_STATE) {
+                return ESP_ERR_INVALID_RESPONSE;
+            }
+            if (header.type == JOURNAL_EVENT_STATE) {
+                journal->recovered_state_history_gap = true;
+            }
+            journal->recovered_corrupt_events++;
+            if (header.event_id >= journal->next_event_id) journal->next_event_id = header.event_id + 1;
+            offset += header.total_length;
+            continue;
         }
         if (header.type == JOURNAL_EVENT_RECORD && header.payload_length >= sizeof(journal_record_meta_t)) {
             journal_record_meta_t meta;
             memcpy(&meta, payload, sizeof(meta));
             if (meta.rejection_diagnostic_length >= GREENHOUSE_TELEMETRY_QUEUE_DIAGNOSTIC_SIZE ||
-                meta.payload_length + sizeof(meta) + meta.rejection_diagnostic_length != header.payload_length ||
+                sizeof(meta) + meta.rejection_diagnostic_length > header.payload_length ||
+                meta.payload_length != header.payload_length - sizeof(meta) - meta.rejection_diagnostic_length ||
                 meta.payload_crc != crc32_bytes(payload + sizeof(meta) + meta.rejection_diagnostic_length, meta.payload_length)) {
                 ESP_LOGE(TAG, "Invalid record event payload: bank=%u offset=0x%zx event_id=%llu record_id=%llu metadata_size=%u packet_size=%u diagnostic_size=%u event_payload_size=%u",
                          (unsigned int)bank, offset, (unsigned long long)header.event_id,
@@ -486,13 +531,17 @@ static esp_err_t scan_bank(
                          (unsigned int)meta.rejection_diagnostic_length,
                          (unsigned int)header.payload_length);
                 free(payload);
-                return ESP_ERR_INVALID_RESPONSE;
+                journal->recovered_corrupt_events++;
+                if (header.event_id >= journal->next_event_id) journal->next_event_id = header.event_id + 1;
+                offset += header.total_length;
+                continue;
             }
             error = apply_record_event(journal, &meta, absolute + sizeof(header));
         } else if (header.type == JOURNAL_EVENT_STATE && header.payload_length >= sizeof(journal_state_event_t)) {
             journal_state_event_t state;
             memcpy(&state, payload, sizeof(state));
             if (state.rejection_diagnostic_length >= GREENHOUSE_TELEMETRY_QUEUE_DIAGNOSTIC_SIZE ||
+                sizeof(state) + state.rejection_diagnostic_length > header.payload_length ||
                 sizeof(state) + state.rejection_diagnostic_length != header.payload_length ||
                 memchr(state.rejection_reason, '\0', sizeof(state.rejection_reason)) == NULL) {
                 ESP_LOGE(TAG, "Invalid state event payload: bank=%u offset=0x%zx event_id=%llu record_id=%llu state=%u diagnostic_size=%u event_payload_size=%u",
@@ -501,9 +550,37 @@ static esp_err_t scan_bank(
                          (unsigned int)state.rejection_diagnostic_length,
                          (unsigned int)header.payload_length);
                 free(payload);
-                return ESP_ERR_INVALID_RESPONSE;
+                journal->recovered_state_history_gap = true;
+                journal->recovered_corrupt_events++;
+                if (header.event_id >= journal->next_event_id) journal->next_event_id = header.event_id + 1;
+                offset += header.total_length;
+                continue;
             }
-            error = apply_state_event(journal, &state, absolute + sizeof(header));
+            if (journal->recovered_state_history_gap) {
+                ESP_LOGW(TAG, "Skipping later state event after a damaged state-history event: bank=%u offset=0x%zx event_id=%llu",
+                         (unsigned int)bank, offset, (unsigned long long)header.event_id);
+                error = ESP_OK;
+            } else if (find_record(journal, state.record_id) == NULL &&
+                journal->recovered_corrupt_events > 0) {
+                ESP_LOGW(TAG, "Skipping orphan state event after journal corruption: bank=%u offset=0x%zx event_id=%llu record_id=%llu",
+                         (unsigned int)bank, offset, (unsigned long long)header.event_id,
+                         (unsigned long long)state.record_id);
+                error = ESP_OK;
+            } else {
+                error = apply_state_event(journal, &state, absolute + sizeof(header));
+            }
+        } else if (header.type == JOURNAL_EVENT_RECORD || header.type == JOURNAL_EVENT_STATE) {
+            ESP_LOGE(TAG, "Undersized journal event payload: bank=%u offset=0x%zx event_id=%llu type=%u payload_size=%u",
+                     (unsigned int)bank, offset, (unsigned long long)header.event_id,
+                     (unsigned int)header.type, (unsigned int)header.payload_length);
+            free(payload);
+            if (header.type == JOURNAL_EVENT_STATE) {
+                journal->recovered_state_history_gap = true;
+            }
+            journal->recovered_corrupt_events++;
+            if (header.event_id >= journal->next_event_id) journal->next_event_id = header.event_id + 1;
+            offset += header.total_length;
+            continue;
         } else {
             ESP_LOGE(TAG, "Unknown or undersized journal event: bank=%u offset=0x%zx event_id=%llu type=%u payload_size=%u",
                      (unsigned int)bank, offset, (unsigned long long)header.event_id,
@@ -672,6 +749,9 @@ static esp_err_t compact_journal(greenhouse_telemetry_journal_t *journal)
     error = journal_io_write(journal, new_bank * journal->bank_size,
                              &header, sizeof(header));
     if (error != ESP_OK) return error;
+    error = journal_io_verify(journal, new_bank * journal->bank_size,
+                              &header, sizeof(header));
+    if (error != ESP_OK) return error;
 
     size_t offset = sizeof(header) + sizeof(journal_commit_t);
     uint32_t new_diagnostic_offsets[GREENHOUSE_TELEMETRY_QUEUE_MAX_RECORDS] = {0};
@@ -705,6 +785,9 @@ static esp_err_t compact_journal(greenhouse_telemetry_journal_t *journal)
     };
     error = journal_io_write(journal, new_bank * journal->bank_size + sizeof(header),
                              &commit, sizeof(commit));
+    if (error != ESP_OK) return error;
+    error = journal_io_verify(journal, new_bank * journal->bank_size + sizeof(header),
+                              &commit, sizeof(commit));
     if (error != ESP_OK) return error;
 
     journal->active_bank = new_bank;
@@ -786,6 +869,16 @@ esp_err_t greenhouse_telemetry_journal_init(
         if (error != ESP_OK) return error;
     }
     journal->initialized = true;
+
+    if (journal->recovered_corrupt_events > 0) {
+        ESP_LOGW(TAG, "Recovered %lu corrupt committed event(s); compacting intact records into a new bank",
+                 (unsigned long)journal->recovered_corrupt_events);
+        if (journal->recovered_state_history_gap) {
+            ESP_LOGW(TAG, "State history after the damaged event was discarded; in-flight records will be replayed safely");
+        }
+        esp_err_t error = compact_journal(journal);
+        if (error != ESP_OK) return error;
+    }
 
     for (;;) {
         bool recovered_record = false;
@@ -946,7 +1039,8 @@ esp_err_t greenhouse_telemetry_journal_read_payload(
             if (error != ESP_OK) { free(event_payload); return error; }
             if (header.payload_crc != crc32_bytes(event_payload, header.payload_length)) {
                 free(event_payload);
-                return ESP_ERR_INVALID_RESPONSE;
+                offset += header.total_length;
+                continue;
             }
             journal_record_meta_t meta;
             memcpy(&meta, event_payload, sizeof(meta));
@@ -956,7 +1050,8 @@ esp_err_t greenhouse_telemetry_journal_read_payload(
                     return ESP_ERR_INVALID_SIZE;
                 }
                 if (meta.rejection_diagnostic_length >= GREENHOUSE_TELEMETRY_QUEUE_DIAGNOSTIC_SIZE ||
-                    meta.payload_length + sizeof(meta) + meta.rejection_diagnostic_length != header.payload_length ||
+                    sizeof(meta) + meta.rejection_diagnostic_length > header.payload_length ||
+                    meta.payload_length != header.payload_length - sizeof(meta) - meta.rejection_diagnostic_length ||
                     meta.payload_crc != crc32_bytes(event_payload + sizeof(meta) + meta.rejection_diagnostic_length, meta.payload_length)) {
                     free(event_payload);
                     return ESP_ERR_INVALID_RESPONSE;
@@ -1091,6 +1186,7 @@ esp_err_t greenhouse_telemetry_journal_stats(
     memset(stats, 0, sizeof(*stats));
     stats->capacity_bytes = journal->bank_size;
     stats->recovered_torn_tail = journal->recovered_torn_tail;
+    stats->recovered_corrupt_events = journal->recovered_corrupt_events;
     stats->free_bytes = journal->append_offset < journal->bank_size
                             ? journal->bank_size - journal->append_offset : 0;
     for (size_t index = 0; index < journal->record_count; ++index) {
