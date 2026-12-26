@@ -15,7 +15,7 @@ The checked local configuration currently uses:
 | MQTT over TLS | `CONFIG_GREENHOUSE_MQTT_BROKER_HOST=10.51.7.113`, port `8883` | EMQX TCP `8883:8883` |
 | MQTT plain TCP | Not used by firmware | EMQX TCP `1883:1883` (diagnostic only) |
 | EMQX Dashboard | Not used by firmware | Host TCP `18083:18083` |
-| SNTP | `time.cloudflare.com` (current local test config; Kconfig default remains `pool.ntp.org`) | Outbound UDP `123` and DNS |
+| SNTP | `pool.ntp.org`, `time.google.com`, `time.cloudflare.com` | Outbound UDP `123` and DNS |
 
 On the host inspected for this report, `en0` owns `10.51.7.113`, the Backend
 answers `GET /livez` with `{"status":"ok"}`, Docker reports `greenhouse-emqx`
@@ -25,6 +25,29 @@ certificate also contains the required `iPAddress` SAN `10.51.7.113`. The curren
 local host port mappings are therefore present. These checks describe the host
 at the time they were run; repeat them after changing networks or restarting
 services.
+
+## Local Backend processes required for terminal ACKs
+
+The HTTP API, measurement worker and MQTT adapter are separate processes in the
+local development environment. A successful `/livez` response proves only that
+the HTTP process is alive. The API and worker can be running while the MQTT
+gateway session is disconnected; in that state the ESP32 can receive broker
+PUBACKs but no Backend terminal ACKs.
+
+Start all three Backend processes from `backend/`:
+
+```bash
+npm run dev
+npm run worker
+npm run dev:mqtt-adapter
+```
+
+Before testing telemetry delivery, require `GET /readyz` to return HTTP 200 and
+confirm that EMQX lists `smart-greenhouse-gateway` as connected with subscriptions
+to `devices/+/telemetry` and `devices/+/validation`. The device itself must also
+receive QoS 1 SUBACK for `devices/{deviceId}/ack`. Keep the MQTT adapter running
+through the hardware test; restarting it later can resume a persistent session
+and drain messages queued while it was disconnected.
 
 ## 1. Activate the matching ESP-IDF environment
 
@@ -163,23 +186,32 @@ TLS connection was accepted by EMQX. This verifies the configured host address,
 HTTP port `3001`, MQTT TLS port `8883`, certificate trust and broker identity on
 the actual ESP32.
 
-SNTP DNS also succeeded, first for `pool.ntp.org` and then for the local test
-setting `time.cloudflare.com`, but the ESP32 received no UDP/123 replies from
-either server (reachability register `0x00`). The Mac host can reach Cloudflare
-NTP through its VPN interface (`utun4`); that is a different route from the
-ESP32's phone-hotspot path and does not prove that the hotspot forwards UDP/123.
-The remaining network blocker is therefore the hotspot/upstream UDP/123 path,
-not DNS, HTTP or MQTT. Retry on a Wi-Fi access point that permits outbound UDP
-port `123`, or explicitly allow NTP traffic through the hotspot/firewall.
+SNTP DNS succeeded for all three configured servers. Hardware testing on
+2026-12-26 showed intermittent UDP/123 behavior: one earlier boot received no
+replies from any server within the 45-second window (all reachability registers
+`0x00`), while two subsequent boots synchronized UTC successfully. The retry
+task continues with bounded backoff whenever the initial attempt fails. This
+confirms that DNS works and the remaining uncertainty is the ESP32's
+phone-hotspot/upstream UDP/123 path. A Mac host NTP test through its VPN interface
+does not prove that the hotspot forwards UDP/123. If repeated retries continue to
+show zero reachability, use a Wi-Fi access point that permits outbound UDP port
+`123`, or explicitly allow NTP traffic through the hotspot/firewall. Multiple
+servers cannot overcome a network policy that blocks UDP/123 universally.
 
-The journal CRC failure is independent of network connectivity. It persists on
-the flashed firmware because event 647's payload bytes are already erased in
-the original partition. The new page-bounded I/O fix prevents recurrence for
-new journal writes, but the old record still requires a separately approved
-salvage/recovery procedure.
-
-The journal CRC failure is independent of Wi-Fi. It means a committed event's
-stored bytes do not match its recorded checksum. Startup deliberately preserves
-the partition and stops telemetry recovery. The new diagnostic prints expected
-and calculated CRC values; capture those along with the raw partition backup
-before deciding on any recovery action.
+The journal CRC failure is independent of network connectivity. The repeated
+event 647 signature identified one previously damaged committed record. The
+recovery implementation now isolates a committed payload-CRC failure, continues
+scanning later events, and commits a compacted bank containing intact live
+records. Every new event is read back before its commit marker is written. The
+affected packet cannot be reconstructed, but a single damaged packet no longer
+blocks the rest of the queue. On the 2026-12-26 hardware retest, the flashed
+firmware recovered 159 pending records without a journal recovery error. After
+the local MQTT adapter was started, the Backend processed the queued packets and
+published matching terminal `DONE` acknowledgments. The ESP32 committed their
+retirement and drained the queue. The subsequent firmware build includes
+duplicate-ACK suppression and was flashed to the board; on its first boot it
+synchronized UTC, recovered `pending=0`, `completed=190`, received QoS 1 SUBACK,
+and started periodic physical AM2301 acquisition. Its first new physical sample
+(record `310`, message ID `9a587c72-b961-43c7-83b9-b20c0dc0b869`) was persisted,
+published with broker PUBACK, and retired after a matching Backend `DONE` ACK.
+No ACK handoff queue overflow was reported during this transaction.
