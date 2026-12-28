@@ -81,11 +81,40 @@ static void test_sensor_failure_states_and_non_finite_values(void)
     assert(!greenhouse_sensor_batch_is_complete_and_valid(NULL));
 }
 
+static void test_optional_substrate_temperature(void)
+{
+    greenhouse_sensor_batch_t batch = {
+        .readings = {
+            {"temp_ambient_1", "celsius", 24.5, GREENHOUSE_SENSOR_VALID},
+            {"humidity_ambient_1", "percent", 50.0, GREENHOUSE_SENSOR_VALID},
+            {"temp_probe_1", "celsius", 18.25, GREENHOUSE_SENSOR_VALID},
+        },
+        .count = 3,
+    };
+    assert(greenhouse_sensor_batch_is_complete_and_valid(&batch));
+
+    batch.readings[3] = (greenhouse_sensor_reading_t){
+        "co2_level", "ppm", 600.0, GREENHOUSE_SENSOR_VALID,
+    };
+    batch.count = 4;
+    assert(greenhouse_sensor_batch_is_complete_and_valid(&batch));
+
+    batch.readings[2].unit = "percent";
+    assert(!greenhouse_sensor_batch_is_complete_and_valid(&batch));
+    batch.readings[2].unit = "celsius";
+    batch.readings[2].status = GREENHOUSE_SENSOR_INVALID;
+    assert(!greenhouse_sensor_batch_is_complete_and_valid(&batch));
+    batch.readings[2].status = GREENHOUSE_SENSOR_VALID;
+    batch.readings[3].metric = "temp_probe_1";
+    assert(!greenhouse_sensor_batch_is_complete_and_valid(&batch));
+}
+
 int main(void)
 {
     test_complete_batch_and_metric_order();
     test_missing_duplicate_and_wrong_unit();
     test_sensor_failure_states_and_non_finite_values();
-    puts("PASS: physical two-reading and complete three-reading batches, unique metrics, units, status and finite values");
+    test_optional_substrate_temperature();
+    puts("PASS: ambient-required batches with optional CO2 and DS18B20 substrate temperature, unique metrics, units, status and finite values");
     return 0;
 }

@@ -11,4 +11,5 @@ idf_component_register(
         greenhouse_wifi
         greenhouse_validation
         greenhouse_gpio_output
+        greenhouse_relay
 )

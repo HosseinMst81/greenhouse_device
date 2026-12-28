@@ -13,7 +13,7 @@ module or development-board schematic.
 | Flash layout | `partitions.csv` defines NVS, PHY init, factory app and `telemetry` data partitions | Preserve the checked-in offsets and sizes unless deliberately migrating stored data. |
 | Network | Wi-Fi station configuration | Provide a reachable 2.4 GHz access point. |
 | Debug/programming | ESP-IDF serial flash and monitor workflow | Identify the board's USB/UART port from its documentation and the host OS. |
-| Sensors and bench output | AM2301/DHT21 physical provider is initially hardware-tested; DS18B20 has an isolated RMT/1-Wire test app; optional GPIO output component defaults disabled | AM2301 DATA is owner-confirmed on GPIO4/D4. DS18B20 candidate is GPIO32, subject to confirming that pin is exposed and unused on the exact carrier board. |
+| Sensors and bench output | AM2301/DHT21 and DS18B20 physical readings are owner-confirmed; relay Channel 1 software support is configured on GPIO16 | AM2301 DATA is GPIO4/D4. The owner's DS18B20 DATA is connected to D18/GPIO18 and the local `sdkconfig` selects GPIO18; component default remains GPIO32. The owner has connected relay IN1 to D16/GPIO16, common GND, and relay VCC to a separate 5 V supply; verify the relay input electrical compatibility before running the test. |
 
 ## Read-only device probe
 
@@ -73,11 +73,12 @@ ROM addresses, validates the sensor scratchpad through the maintained driver,
 and prints individual valid/error states. The test application does not start
 Wi-Fi, MQTT, telemetry or backend communication.
 
-GPIO32 is the selected candidate: it is an output-capable, non-strapping GPIO on
-the classic ESP32 and is not assigned by another firmware component. The exact
-carrier board is not identified in this repository, so first verify GPIO32 is
-actually exposed on the board and is not used by attached circuitry. Do not
-reuse GPIO4 (AM2301) or GPIO13 (the local GPIO output bench configuration).
+The owner's current connection uses board pin D18 / ESP32 GPIO18, and the local
+`sdkconfig` selects GPIO18. The component Kconfig default remains GPIO32 for
+other board configurations. The exact carrier board is not identified in this
+repository, so verify the selected GPIO against the board pinout before moving
+the sensor to another board. Do not reuse GPIO4 (AM2301) or GPIO13 (the local
+GPIO output bench configuration).
 
 Use normal three-wire power, not parasitic mode:
 
@@ -85,19 +86,19 @@ Use normal three-wire power, not parasitic mode:
 | --- | --- | --- |
 | Red wire (VDD) | 3V3 | Use 3.3 V supply and logic. |
 | Black wire (GND) | GND | Common ground with ESP32. |
-| Yellow wire (DQ / DATA) | GPIO32 | 1-Wire data line. |
+| Yellow wire (DQ / DATA) | D18 / GPIO18 on the owner's device | 1-Wire data line. |
 | External pull-up | DQ to 3V3 | Required 4.7 kΩ resistor: one terminal to DATA, the other to 3V3. |
 
-The owner currently does not have the required 4.7 kΩ resistor. The physical
-test is therefore `BLOCKED_PENDING_PULLUP_RESISTOR`; do not power the sensor or
-run a physical test until the resistor is installed. Confirm the actual sensor
-package/module pinout against its markings or datasheet before applying power.
-Never pull DQ up to 5 V. The standalone test repeatedly discovers ROM addresses
+Use the required external 4.7 kΩ pull-up from DATA to 3V3. The owner has
+confirmed physical substrate-temperature readings on D18/GPIO18. Confirm the
+actual sensor package/module pinout against its markings or datasheet before
+applying power to another probe. Never pull DQ up to 5 V. The standalone test repeatedly discovers ROM addresses
 and prints temperature or a per-device error every five seconds. A successful
 build is `BUILD_VERIFIED`, not `HARDWARE_TEST_PASSED`. For the complete
 implementation/API summary, GPIO audit, safe app-only flash/restore procedure
 and physical acceptance record, see
-[DS18B20 substrate-temperature bring-up](hardware/ds18b20-substrate-temperature.md).
+[DS18B20 substrate-temperature bring-up](hardware/ds18b20-substrate-temperature.md)
+and [current sensor capabilities](hardware/current-sensor-capabilities.md).
 
 ### Build and non-erasing hardware test
 
@@ -110,10 +111,8 @@ idf.py build
 ```
 
 The example uses the checked-in `partitions.csv` geometry so its factory app
-image is linked for offset `0x10000`. After confirming GPIO32 exposure and
-obtaining and installing the required 4.7 kΩ pull-up, flash **only** the
-application image. Until then, build the application only; do not connect or
-power the DS18B20 and do not start its serial test:
+image is linked for offset `0x10000`. Confirm the selected GPIO and external
+4.7 kΩ pull-up, then flash **only** the application image:
 
 ```bash
 python -m esptool --chip esp32 --port /dev/cu.usbserial-XXXX --baud 460800 \
@@ -218,9 +217,11 @@ here.
 
 The firmware startup sequence in `main/main.c` is:
 
-1. Initialize the optional GPIO output in logical OFF state. It is disabled by
-   default; when enabled, pin validation and inactive-latch setup happen before
-   the network and telemetry services.
+1. Initialize Relay 1 and start its UART command interface, then initialize
+   the optional GPIO bench output. In the current local profile, Relay Channel 1
+   GPIO control is enabled on GPIO16, initialized OFF, and runs its configured
+   bounded click test before any other application peripheral, network or
+   telemetry service starts.
 2. Validate the locally configured Device UUID, API key and broker endpoint.
 3. Mount the telemetry partition and recover committed queue records.
 4. Initialize and start the Wi-Fi station, scan, connect and wait up to 30
@@ -284,9 +285,25 @@ acceptance before this output can be considered for a relay driver:
   write or interrupted test.
 - Electrical isolation, relay contact/load wiring and actuator-side safety.
 
-No schematic, relay module specification, driver circuit or isolation evidence
-is present in this repository. Do not connect a relay, actuator, mains circuit,
-or any load whose electrical requirements have not been reviewed.
+No vendor relay schematic, input-stage specification, driver circuit or
+isolation evidence is present in this repository. Do not connect a relay
+actuator, mains circuit, or any load whose electrical requirements have not
+been reviewed.
+
+## Relay Channel 1 control
+
+The dedicated `greenhouse_relay` component provides logical four-channel
+control, with only Channel 1 mapped to the configurable
+`CONFIG_GREENHOUSE_RELAY_GPIO` (current local selection: GPIO16 / D16, as
+connected by the owner). The owner confirmed active-low triggering by briefly
+connecting IN1 to GND, so ON maps to LOW and OFF maps to HIGH. The UART0 command
+interface accepts `relay on`, `relay off`, `relay toggle`, `relay status` and
+`relay help`. Automatic relay cycling at boot is disabled; the relay initializes
+OFF and is operated manually from the serial console. GPIO pad readback is
+sampled after a 1 ms settling interval and is reported separately from the
+commanded state. Never connect a 5 V signal to an ESP32 GPIO. See
+[`relay-1-control.md`](hardware/relay-1-control.md) for the electrical review,
+configuration and physical acceptance steps.
 
 To run the local indicator test after confirming the carrier-board pinout and
 the low-voltage indicator circuit, open `idf.py menuconfig` and enable

@@ -12,17 +12,18 @@ MQTT, backend services, NVS or the durable telemetry journal.
 | --- | --- |
 | Red wire (VDD) | 3V3 |
 | Black wire (GND) | GND |
-| Yellow wire (DQ / DATA) | GPIO32 |
+| Yellow wire (DQ / DATA) | GPIO18 on the owner's device; standalone Kconfig default is GPIO32 |
 | External resistor | 4.7 kΩ between DQ and 3V3; one terminal on each node |
 
-GPIO32 is a firmware-audited candidate, not a verified connector location on
-an unidentified carrier board. Confirm it is exposed and unused before
-connecting the sensor. Keep GPIO4 reserved for AM2301 and GPIO13 reserved for
-the local GPIO output bench configuration. Confirm the sensor's actual pinout
-from its markings or datasheet. The owner currently does not have the 4.7 kΩ
-resistor, so physical testing is `BLOCKED_PENDING_PULLUP_RESISTOR`. Do not power
-the sensor for a physical test until that resistor is installed. Never pull DQ
-up to 5 V.
+The production firmware on the owner's device uses board pin D18 / ESP32 GPIO18
+and has returned physical substrate-temperature readings. The standalone app
+uses the shared `CONFIG_GREENHOUSE_DS18B20_DATA_GPIO` setting, whose checked-in
+default is GPIO32; set it to GPIO18 when testing on the same board. Confirm the
+selected pin is exposed and unused on any other carrier board. Keep GPIO4
+reserved for AM2301 and GPIO13 reserved for the local GPIO output bench
+configuration. Confirm the sensor's actual pinout from its markings or
+datasheet. Use the required 4.7 kΩ DATA-to-3V3 pull-up and never pull DQ up to
+5 V.
 
 ## Build
 
@@ -34,10 +35,8 @@ idf.py build
 ```
 
 The app uses the repository's existing 4 MiB `partitions.csv` layout, with the
-factory application at `0x10000`. The owner must obtain and install the
-required 4.7 kΩ pull-up and confirm GPIO32 exposure before flashing and starting
-the physical test. Until then, build only; do not connect or power the sensor.
-When the hardware is ready, write only the application image:
+factory application at `0x10000`. Confirm the selected GPIO and external
+4.7 kΩ pull-up before flashing. Write only the application image:
 
 ```bash
 python -m esptool --chip esp32 --port /dev/cu.usbserial-XXXX --baud 460800 \
@@ -59,14 +58,15 @@ python -m esptool --chip esp32 --port /dev/cu.usbserial-XXXX --baud 460800 \
 
 ## Expected serial evidence
 
-- `DS18B20 1-Wire bus initialized on GPIO32`.
+- `DS18B20 1-Wire bus initialized on the configured GPIO`.
 - One `Discovered DS18B20` line per detected ROM address.
 - Repeated `substrate_temperature=... C status=VALID` lines for a working
   sensor, or explicit per-device/bus errors when a sensor is absent or invalid.
 
-The firmware build is only `BUILD_VERIFIED`. The owner must capture stable
-physical readings and review the wiring and serial log before marking
-`HARDWARE_TEST_PASSED` or starting the next hardware phase.
+The production provider has already returned owner-confirmed physical readings.
+This standalone application remains a separate diagnostic path; capture its
+serial log and extended stability evidence before marking the hardware phase
+fully accepted or starting the next hardware phase.
 
 See [`docs/hardware/ds18b20-substrate-temperature.md`](../../../docs/hardware/ds18b20-substrate-temperature.md)
 for the complete hardware bring-up and acceptance guide.

@@ -11,6 +11,7 @@
 #include "greenhouse_wifi.h"
 #include "greenhouse_validation.h"
 #include "greenhouse_gpio_output.h"
+#include "greenhouse_relay.h"
 
 static const char *TAG = "GREENHOUSE_MAIN";
 
@@ -35,6 +36,16 @@ static esp_err_t wait_for_trusted_utc(uint32_t timeout_ms)
 
 void app_main(void)
 {
+    const esp_err_t relay_error = greenhouse_relay_init();
+    if (relay_error != ESP_OK) {
+        ESP_LOGE(TAG, "Relay initialization failed: %s (0x%x); relay commands will be unavailable",
+                 esp_err_to_name(relay_error), (unsigned int)relay_error);
+    }
+    const esp_err_t relay_console_error = greenhouse_relay_console_start();
+    if (relay_console_error != ESP_OK) {
+        ESP_LOGE(TAG, "Relay serial console failed to start: %s (0x%x)",
+                 esp_err_to_name(relay_console_error), (unsigned int)relay_console_error);
+    }
     const esp_err_t gpio_error = greenhouse_gpio_output_init();
     if (gpio_error != ESP_OK) {
         ESP_LOGE(TAG, "GPIO output initialization failed: %s (0x%x); startup stopped with output disabled",
@@ -141,7 +152,7 @@ void app_main(void)
 #if CONFIG_GREENHOUSE_TELEMETRY_ENABLE_SIMULATED_SENSORS
              "synthetic-development"
 #elif CONFIG_GREENHOUSE_SENSOR_PROVIDER_PHYSICAL
-             "physical-am2301-dht21"
+             "physical-am2301-dht21+optional-ds18b20-substrate"
 #else
              "none"
 #endif

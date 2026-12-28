@@ -23,15 +23,16 @@ have not been confirmed are called out explicitly rather than guessed.
 | Transport | MQTT 3.1.1, QoS 1, TLS and certificate verification enabled by default |
 | Identity | Backend-provisioned Device UUID and Device API key |
 | Telemetry | Backend Protocol v2, UUIDv4 packet identity, persistent local journal, periodic sampling task, background delivery and terminal ACK handling |
-| Sensors and GPIO | AM2301/DHT21 is initially physically tested on GPIO4; reusable DS18B20 driver and standalone test app are build-verified for GPIO32, with physical testing blocked pending the required 4.7 kΩ pull-up and carrier-board pin confirmation; optional GPIO output is disabled by default |
-| Hardware acceptance | AM2301 initial two-reading integration passed; extended stability remains open. DS18B20 has not been physically tested and is blocked pending its external pull-up resistor. |
+| Sensors and GPIO | AM2301/DHT21 is physically tested on GPIO4; DS18B20 substrate-temperature readings are owner-confirmed on board pin D18 / ESP32 GPIO18. The local `sdkconfig` selects GPIO18; the reusable component Kconfig default remains GPIO32. |
+| Hardware acceptance | AM2301 initial two-reading integration passed; extended stability remains open. DS18B20 physical temperature acquisition is confirmed; durable Backend delivery and extended stability acceptance remain open. Relay Channel 1 is configured for GPIO16 (D16, owner-wired); electrical compatibility and physical click test remain pending. |
 
 The repository does not identify the exact ESP32 module/development-board model,
 revision, antenna arrangement, power supply, or full connector pinout. The owner
 has physically connected AM2301 DATA to GPIO4 (board label D4) and supplied two
-valid readings. Confirm any other connector mapping, including the selected
-DS18B20 GPIO32 candidate, against the actual board silkscreen/vendor pinout.
-Do not infer the carrier-board mapping from the ESP32 chip family alone.
+valid readings, and has confirmed DS18B20 substrate-temperature readings with
+DATA on board pin D18 (ESP32 GPIO18). The local `sdkconfig` selects GPIO18;
+GPIO32 remains the component's default for a different board configuration.
+Confirm connector mappings against the actual board silkscreen/vendor pinout.
 
 ## System workflow
 
@@ -96,11 +97,14 @@ Backend ACKs using the immutable UUIDv4 `messageId` stored with each packet.
 | `components/greenhouse_sampling/` | Periodic scheduler, sensor-provider interface and opt-in simulator |
 | `components/greenhouse_ds18b20/` | Reusable RMT-backed 1-Wire DS18B20 substrate-temperature driver |
 | `components/greenhouse_gpio_output/` | Disabled-by-default GPIO output abstraction and bounded local indicator test |
+| `components/greenhouse_relay/` | Four-channel logical relay API (Channel 1 mapped to configurable GPIO16 in the current local profile), bounded startup click test, and UART serial command interface |
 | `examples/hardware/ds18b20_test/` | Standalone DS18B20 serial hardware-test application |
 | `docs/commissioning.md` | Backend provisioning and commissioning workflow |
 | `docs/network-and-configuration-verification.md` | Repeatable host, port, TLS, build-config and device partition checks |
 | `docs/hardware-and-bringup.md` | Hardware facts, bench setup and first-flash procedure |
 | `docs/hardware/ds18b20-substrate-temperature.md` | DS18B20 wiring, standalone test, safe flashing and acceptance guide |
+| `docs/hardware/relay-1-control.md` | Relay Channel 1 GPIO mapping, electrical review, serial commands and hardware acceptance gates |
+| `docs/hardware/current-sensor-capabilities.md` | Current physical sensor capability and acceptance status |
 | `docs/telemetry-delivery-reliability.md` | Queue format, delivery semantics, recovery and limitations |
 | `docs/physical-acceptance-runbook.md` | Repeatable physical, Backend and fault-injection acceptance procedure |
 | `docs/acceptance-evidence.md` | Requirement-to-evidence matrix and final acceptance gates |
@@ -221,11 +225,15 @@ provider. Use `scripts/configure-telemetry-profile.sh 15` or `... 60` to create 
 local profile that explicitly enables the synthetic provider and builds the
 selected interval without source edits. The generated `sdkconfig.dev-*` files
 preserve the current local Device credentials and are Git-ignored. The physical
-AM2301 provider is separately selected with
-`GREENHOUSE_SENSOR_PROVIDER_PHYSICAL` and `GREENHOUSE_AM2301_DATA_GPIO` (default
-GPIO4). It publishes only `temp_ambient_1` and `humidity_ambient_1`; it does not
-invent a CO₂ reading. The automatic task waits one full configured interval
-before its first sample and then uses monotonic no-catch-up scheduling.
+physical provider is separately selected with
+`GREENHOUSE_SENSOR_PROVIDER_PHYSICAL`. AM2301 uses GPIO4; the optional DS18B20
+uses `CONFIG_GREENHOUSE_DS18B20_DATA_GPIO`. The checked-in default is GPIO32,
+while this device's local `sdkconfig` selects GPIO18 (board label D18). A single
+valid probe publishes `temp_probe_1` in Celsius alongside `temp_ambient_1` and
+`humidity_ambient_1`. Missing or invalid probe readings are omitted, and the
+provider does not invent a CO₂ reading. The automatic task waits one full
+configured interval before its first sample and then uses monotonic no-catch-up
+scheduling. See [current sensor capabilities](docs/hardware/current-sensor-capabilities.md).
 
 The queue retains the original serialized packet for retries, recovers records
 after reboot, and stores Backend `DROP` outcomes as terminal records with only
@@ -254,11 +262,12 @@ writes, capacity and compaction behavior.
 
 The 2026-12-14 physical run verified synthetic sampling, Flash admission,
 TLS/MQTT delivery, Backend persistence and terminal ACK retirement on the
-ESP32. The AM2301 pulse decoder and two-reading batch path are host-tested, but
-the host suite does not verify the ESP32 RMT receiver, physical sensor accuracy,
-the board's D4-to-GPIO4 mapping, wiring/pull-up or brownout behavior. Board-level
-sensor acceptance is still required. The optional GPIO output bench remains
-disabled; its carrier-board availability and indicator circuit are unverified.
+ESP32. The owner has since confirmed physical DS18B20 temperature acquisition
+on D18/GPIO18. Host tests cover AM2301 decoding, DS18B20 provider mapping and
+fallback, and batch validation; they do not establish physical sensor accuracy,
+extended stability or end-to-end Backend delivery of `temp_probe_1`. The optional
+GPIO output bench remains disabled; its carrier-board availability and indicator
+circuit are unverified.
 
 ## Developer workflow
 

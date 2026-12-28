@@ -1,0 +1,38 @@
+menu "Greenhouse Relay Control"
+
+    config GREENHOUSE_RELAY_GPIO_ENABLE
+        bool "Enable direct relay GPIO control"
+        default n
+        help
+            Enables active-low Channel 1 control on the selected GPIO. The
+            reusable default candidate is GPIO27; the current local hardware
+            profile selects GPIO16 (D16). Verify the carrier-board pinout and
+            ensure relay IN1 never applies 5 V to the ESP32 pin.
+
+    config GREENHOUSE_RELAY_GPIO
+        int "Relay Channel 1 GPIO number"
+        range 0 33
+        default 27
+        depends on GREENHOUSE_RELAY_GPIO_ENABLE
+        help
+            The current local selection is GPIO16 (D16). GPIO4 is reserved for
+            AM2301 and GPIO18 for DS18B20. Confirm the fitted module; GPIO16 may
+            be reserved for PSRAM on some ESP32 module variants.
+
+    config GREENHOUSE_RELAY_STARTUP_TEST
+        bool "Run bounded Relay Channel 1 click test at startup"
+        default n
+        depends on GREENHOUSE_RELAY_GPIO_ENABLE
+        help
+            Runs a short ON/OFF test after Relay Channel 1 is initialized.
+            The test performs a finite number of cycles and finishes by
+            commanding the relay OFF. Use only during bench validation with
+            relay contacts disconnected from any load.
+
+    config GREENHOUSE_RELAY_STARTUP_TEST_CYCLES
+        int "Relay startup test ON/OFF cycles"
+        range 1 10
+        default 3
+        depends on GREENHOUSE_RELAY_STARTUP_TEST
+
+endmenu
