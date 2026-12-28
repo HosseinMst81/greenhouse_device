@@ -13,7 +13,7 @@ module or development-board schematic.
 | Flash layout | `partitions.csv` defines NVS, PHY init, factory app and `telemetry` data partitions | Preserve the checked-in offsets and sizes unless deliberately migrating stored data. |
 | Network | Wi-Fi station configuration | Provide a reachable 2.4 GHz access point. |
 | Debug/programming | ESP-IDF serial flash and monitor workflow | Identify the board's USB/UART port from its documentation and the host OS. |
-| Sensors and bench output | AM2301/DHT21 and DS18B20 physical readings are owner-confirmed; optional GPIO output component defaults disabled | AM2301 DATA is GPIO4/D4. The owner's DS18B20 DATA is connected to D18/GPIO18 and the local `sdkconfig` selects GPIO18; component default remains GPIO32. |
+| Sensors and bench output | AM2301/DHT21 and DS18B20 physical readings are owner-confirmed; relay Channel 1 software support is configured on GPIO16 | AM2301 DATA is GPIO4/D4. The owner's DS18B20 DATA is connected to D18/GPIO18 and the local `sdkconfig` selects GPIO18; component default remains GPIO32. The owner has connected relay IN1 to D16/GPIO16, common GND, and relay VCC to a separate 5 V supply; verify the relay input electrical compatibility before running the test. |
 
 ## Read-only device probe
 
@@ -217,9 +217,11 @@ here.
 
 The firmware startup sequence in `main/main.c` is:
 
-1. Initialize the optional GPIO output in logical OFF state. It is disabled by
-   default; when enabled, pin validation and inactive-latch setup happen before
-   the network and telemetry services.
+1. Initialize Relay 1 and start its UART command interface, then initialize
+   the optional GPIO bench output. In the current local profile, Relay Channel 1
+   GPIO control is enabled on GPIO16, initialized OFF, and runs its configured
+   bounded click test before any other application peripheral, network or
+   telemetry service starts.
 2. Validate the locally configured Device UUID, API key and broker endpoint.
 3. Mount the telemetry partition and recover committed queue records.
 4. Initialize and start the Wi-Fi station, scan, connect and wait up to 30
@@ -283,9 +285,25 @@ acceptance before this output can be considered for a relay driver:
   write or interrupted test.
 - Electrical isolation, relay contact/load wiring and actuator-side safety.
 
-No schematic, relay module specification, driver circuit or isolation evidence
-is present in this repository. Do not connect a relay, actuator, mains circuit,
-or any load whose electrical requirements have not been reviewed.
+No vendor relay schematic, input-stage specification, driver circuit or
+isolation evidence is present in this repository. Do not connect a relay
+actuator, mains circuit, or any load whose electrical requirements have not
+been reviewed.
+
+## Relay Channel 1 control
+
+The dedicated `greenhouse_relay` component provides logical four-channel
+control, with only Channel 1 mapped to the configurable
+`CONFIG_GREENHOUSE_RELAY_GPIO` (current local selection: GPIO16 / D16, as
+connected by the owner). The owner confirmed active-low triggering by briefly
+connecting IN1 to GND, so ON maps to LOW and OFF maps to HIGH. The UART0 command
+interface accepts `relay on`, `relay off`, `relay toggle`, `relay status` and
+`relay help`. Automatic relay cycling at boot is disabled; the relay initializes
+OFF and is operated manually from the serial console. GPIO pad readback is
+sampled after a 1 ms settling interval and is reported separately from the
+commanded state. Never connect a 5 V signal to an ESP32 GPIO. See
+[`relay-1-control.md`](hardware/relay-1-control.md) for the electrical review,
+configuration and physical acceptance steps.
 
 To run the local indicator test after confirming the carrier-board pinout and
 the low-voltage indicator circuit, open `idf.py menuconfig` and enable
