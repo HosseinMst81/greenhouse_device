@@ -22,3 +22,7 @@ CONFIG_GREENHOUSE_RELAY_GPIO_ENABLE=y
 CONFIG_GREENHOUSE_RELAY_GPIO=16
 # Keep relay outputs under explicit serial-command control; do not cycle on boot.
 # CONFIG_GREENHOUSE_RELAY_STARTUP_TEST is not set
+# The optional GPIO output is retained for future, documented product uses,
+# but it is not part of the normal hardware profile and must not reserve GPIO13.
+# CONFIG_GREENHOUSE_GPIO_OUTPUT_ENABLE is not set
+# CONFIG_GREENHOUSE_GPIO_OUTPUT_LOCAL_TEST is not set
