@@ -48,9 +48,8 @@ void app_main(void)
     }
     const esp_err_t gpio_error = greenhouse_gpio_output_init();
     if (gpio_error != ESP_OK) {
-        ESP_LOGE(TAG, "GPIO output initialization failed: %s (0x%x); startup stopped with output disabled",
+        ESP_LOGE(TAG, "Optional GPIO output initialization failed: %s (0x%x); continuing without optional GPIO output",
                  esp_err_to_name(gpio_error), (unsigned int)gpio_error);
-        return;
     }
     ESP_LOGI(TAG, "Smart Greenhouse Device Starting...");
     const esp_app_desc_t *app = esp_app_get_description();
