@@ -103,6 +103,20 @@ cc -std=c11 -Wall -Wextra -Werror \
 "$provider_binary_path"
 rm -f "$provider_binary_path"
 
+relay_binary_path="${TMPDIR:-/tmp}/greenhouse_relay_tests"
+cc -std=c11 -Wall -Wextra -Werror \
+    -DCONFIG_GREENHOUSE_RELAY_GPIO_ENABLE=1 -DCONFIG_GREENHOUSE_RELAY_GPIO=16 \
+    -DCONFIG_GREENHOUSE_RELAY_STARTUP_TEST=1 -DCONFIG_GREENHOUSE_RELAY_STARTUP_TEST_CYCLES=3 \
+    -I"$repo_root/tests/host/relay_stubs" \
+    -I"$repo_root/tests/host/stubs" \
+    -I"$repo_root/components/greenhouse_relay/include" \
+    "$repo_root/tests/host/test_relay.c" \
+    "$repo_root/components/greenhouse_relay/greenhouse_relay.c" \
+    -o "$relay_binary_path"
+
+"$relay_binary_path"
+rm -f "$relay_binary_path"
+
 cc -std=c11 -Wall -Wextra -Werror \
     -I"$repo_root/tests/host/stubs" \
     -I"$repo_root/components/greenhouse_sampling/include" \
