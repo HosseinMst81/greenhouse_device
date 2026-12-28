@@ -6,6 +6,7 @@ main_file="$repo_root/main/main.c"
 sampling_file="$repo_root/components/greenhouse_sampling/greenhouse_sampling.c"
 kconfig_file="$repo_root/components/greenhouse_telemetry/Kconfig"
 mqtt_kconfig_file="$repo_root/components/greenhouse_mqtt/Kconfig"
+hardware_defaults_file="$repo_root/sdkconfig.defaults"
 
 telemetry_line=$(grep -n 'greenhouse_telemetry_start()' "$main_file" | head -1 | cut -d: -f1)
 sampling_line=$(grep -n 'greenhouse_sampling_start()' "$main_file" | head -1 | cut -d: -f1)
@@ -31,5 +32,8 @@ grep -q 'config GREENHOUSE_MQTT_RUN_COMMISSIONING_VALIDATION' "$mqtt_kconfig_fil
 grep -q 'default n' "$mqtt_kconfig_file"
 grep -q '#if CONFIG_GREENHOUSE_MQTT_RUN_COMMISSIONING_VALIDATION' "$main_file"
 grep -q 'Commissioning validation disabled by build configuration' "$main_file"
+grep -q '^# CONFIG_GREENHOUSE_GPIO_OUTPUT_ENABLE is not set$' "$hardware_defaults_file"
+grep -q '^# CONFIG_GREENHOUSE_GPIO_OUTPUT_LOCAL_TEST is not set$' "$hardware_defaults_file"
+grep -q 'continuing without optional GPIO output' "$main_file"
 
-echo 'PASS: automatic sampling initializes the physical AM2301/optional DS18B20 provider, waits before first acquisition, uses configured monotonic scheduling, and leaves production provider selection safe'
+echo 'PASS: automatic sampling startup is ordered and the normal hardware profile disables GPIO13 bench output without making optional GPIO startup a network dependency'
