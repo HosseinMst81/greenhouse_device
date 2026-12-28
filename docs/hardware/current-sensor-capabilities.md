@@ -1,6 +1,6 @@
 # Current Sensor Capabilities
 
-**Updated:** 2026-12-26  
+**Updated:** 2026-12-26
 **Firmware branch:** `feat/ds18b20-production-integration`
 
 The ESP32 firmware can now acquire ambient air temperature, ambient relative
