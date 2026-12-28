@@ -24,7 +24,7 @@ have not been confirmed are called out explicitly rather than guessed.
 | Identity | Backend-provisioned Device UUID and Device API key |
 | Telemetry | Backend Protocol v2, UUIDv4 packet identity, persistent local journal, periodic sampling task, background delivery and terminal ACK handling |
 | Sensors and GPIO | AM2301/DHT21 is physically tested on GPIO4; DS18B20 substrate-temperature readings are owner-confirmed on board pin D18 / ESP32 GPIO18. The local `sdkconfig` selects GPIO18; the reusable component Kconfig default remains GPIO32. |
-| Hardware acceptance | AM2301 initial two-reading integration passed; extended stability remains open. DS18B20 physical temperature acquisition is confirmed; durable Backend delivery and extended stability acceptance remain open. |
+| Hardware acceptance | AM2301 initial two-reading integration passed; extended stability remains open. DS18B20 physical temperature acquisition is confirmed; durable Backend delivery and extended stability acceptance remain open. Relay Channel 1 is configured for GPIO16 (D16, owner-wired); electrical compatibility and physical click test remain pending. |
 
 The repository does not identify the exact ESP32 module/development-board model,
 revision, antenna arrangement, power supply, or full connector pinout. The owner
@@ -97,11 +97,13 @@ Backend ACKs using the immutable UUIDv4 `messageId` stored with each packet.
 | `components/greenhouse_sampling/` | Periodic scheduler, sensor-provider interface and opt-in simulator |
 | `components/greenhouse_ds18b20/` | Reusable RMT-backed 1-Wire DS18B20 substrate-temperature driver |
 | `components/greenhouse_gpio_output/` | Disabled-by-default GPIO output abstraction and bounded local indicator test |
+| `components/greenhouse_relay/` | Four-channel logical relay API (Channel 1 mapped to configurable GPIO16 in the current local profile), bounded startup click test, and UART serial command interface |
 | `examples/hardware/ds18b20_test/` | Standalone DS18B20 serial hardware-test application |
 | `docs/commissioning.md` | Backend provisioning and commissioning workflow |
 | `docs/network-and-configuration-verification.md` | Repeatable host, port, TLS, build-config and device partition checks |
 | `docs/hardware-and-bringup.md` | Hardware facts, bench setup and first-flash procedure |
 | `docs/hardware/ds18b20-substrate-temperature.md` | DS18B20 wiring, standalone test, safe flashing and acceptance guide |
+| `docs/hardware/relay-1-control.md` | Relay Channel 1 GPIO mapping, electrical review, serial commands and hardware acceptance gates |
 | `docs/hardware/current-sensor-capabilities.md` | Current physical sensor capability and acceptance status |
 | `docs/telemetry-delivery-reliability.md` | Queue format, delivery semantics, recovery and limitations |
 | `docs/physical-acceptance-runbook.md` | Repeatable physical, Backend and fault-injection acceptance procedure |
