@@ -110,6 +110,7 @@ esp_err_t esp_console_start_repl(esp_console_repl_t *handle)
 int main(void)
 {
     assert(greenhouse_relay_init() == ESP_OK);
+#if CONFIG_GREENHOUSE_RELAY_STARTUP_TEST
     /* Two inactive initialization writes, three ON/OFF cycles, final OFF. */
     assert(set_level_calls == 9);
     assert(last_gpio == GPIO_NUM_16 && last_level == 1);
@@ -119,6 +120,12 @@ int main(void)
     assert(gpio_level_history[6] == 0 && gpio_level_history[7] == 1);
     assert(gpio_level_history[8] == 1);
     assert(delay_calls == 6 && delayed_ticks == 3000);
+#else
+    /* Normal profile initializes the active-low relay inactive and never clicks it. */
+    assert(set_level_calls == 2);
+    assert(gpio_level_history[0] == 1 && gpio_level_history[1] == 1);
+    assert(delay_calls == 0 && delayed_ticks == 0);
+#endif
     assert(config_calls == 1);
     assert(last_config.pin_bit_mask == (1ULL << GPIO_NUM_16));
     assert(last_config.mode == GPIO_MODE_INPUT_OUTPUT);
@@ -128,7 +135,11 @@ int main(void)
     greenhouse_relay_state_t state = GREENHOUSE_RELAY_ON;
     assert(greenhouse_relay_get_state(GREENHOUSE_RELAY_CHANNEL_1, &state) == ESP_OK);
     assert(state == GREENHOUSE_RELAY_OFF);
+#if CONFIG_GREENHOUSE_RELAY_STARTUP_TEST
     assert(gpio_settle_delay_us == 7000);
+#else
+    assert(gpio_settle_delay_us == 0);
+#endif
 
     assert(greenhouse_relay_set(GREENHOUSE_RELAY_CHANNEL_1, GREENHOUSE_RELAY_ON) == ESP_OK);
     assert(last_gpio == GPIO_NUM_16 && last_level == 0);
@@ -197,6 +208,6 @@ int main(void)
     char *help_args[] = { "relay", "help" };
     assert(registered_command.func(2, help_args) == 0);
 
-    puts("PASS: GPIO16 active-low mapping, bounded startup click test/final OFF, settle delay, state/error handling, channel isolation and UART on/off/toggle commands");
+    puts("PASS: GPIO16 active-low mapping, safe initialization, optional startup test policy, state/error handling, channel isolation and UART commands");
     return 0;
 }
