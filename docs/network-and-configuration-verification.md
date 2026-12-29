@@ -11,20 +11,21 @@ The checked local configuration currently uses:
 
 | Service | Firmware setting | Host listener / container mapping |
 | --- | --- | --- |
-| Backend health | `CONFIG_GREENHOUSE_HTTP_BASE_URL=http://10.51.7.113:3001` | Host TCP `3001` |
-| MQTT over TLS | `CONFIG_GREENHOUSE_MQTT_BROKER_HOST=10.51.7.113`, port `8883` | EMQX TCP `8883:8883` |
+| Backend health | `CONFIG_GREENHOUSE_HTTP_BASE_URL=http://MCBs-MacBook-Pro.local:3001` | Host TCP `3001` |
+| MQTT over TLS | `CONFIG_GREENHOUSE_MQTT_BROKER_HOST=MCBs-MacBook-Pro.local`, port `8883` | EMQX TCP `8883:8883` |
 | MQTT plain TCP | Not used by firmware | EMQX TCP `1883:1883` (diagnostic only) |
 | EMQX Dashboard | Not used by firmware | Host TCP `18083:18083` |
 | SNTP | `pool.ntp.org`, `time.google.com`, `time.cloudflare.com` | Outbound UDP `123` and DNS |
 
-On the host inspected for this report, `en0` owns `10.51.7.113`, the Backend
-answers `GET /livez` with `{"status":"ok"}`, Docker reports `greenhouse-emqx`
-healthy with `8883/tcp` published on `0.0.0.0:8883`, and a TLS handshake to
-`127.0.0.1:8883` verifies against the tracked Root CA. The live broker leaf
-certificate also contains the required `iPAddress` SAN `10.51.7.113`. The current
-local host port mappings are therefore present. These checks describe the host
-at the time they were run; repeat them after changing networks or restarting
-services.
+The firmware uses the Mac's Bonjour hostname rather than a DHCP address. The
+Wi-Fi component resolves the `.local` name with an explicit mDNS A-record query
+after acquiring an IP address. HTTP requests use the resolved IPv4 address, and
+MQTT uses that address for transport while retaining the original hostname for
+TLS identity verification. MQTT reconnect attempts repeat the mDNS lookup, so a
+changed DHCP address is picked up without reflashing. The broker certificate
+contains the DNS SAN `MCBs-MacBook-Pro.local`; the same Root CA remains pinned in
+firmware. mDNS requires the ESP32 and Mac to share a LAN that forwards multicast
+DNS traffic; guest Wi-Fi/client isolation must be disabled.
 
 ## Local Backend processes required for terminal ACKs
 
@@ -89,17 +90,18 @@ nc -vz 127.0.0.1 8883
 ```
 
 The configured broker host and HTTP host must be reachable from the Wi-Fi
-network used by the ESP32. If the host address changes, update both settings in
-`idf.py menuconfig` and rebuild. `127.0.0.1` is only a host-side test address;
-the ESP32 must use the host's LAN address. Docker must publish the broker's
-container port `8883` to host port `8883`; an `EXPOSE` declaration alone is not
-enough.
+network used by the ESP32. The local `.local` hostname is resolved by the
+firmware through mDNS and refreshed on MQTT reconnect, so DHCP address changes
+do not require menuconfig edits or reflashing. The ESP32 and Mac must share a
+LAN that forwards mDNS multicast traffic. `127.0.0.1` is only a host-side test
+address. Docker must publish the broker's container port `8883` to host port
+`8883`; an `EXPOSE` declaration alone is not enough.
 
 Verify the broker's CA chain from the host:
 
 ```bash
 openssl s_client -connect 127.0.0.1:8883 \
-  -servername 10.51.7.113 \
+  -servername MCBs-MacBook-Pro.local \
   -CAfile components/greenhouse_mqtt/certs/broker_ca.pem \
   -verify_return_error -verify 4 </dev/null
 ```

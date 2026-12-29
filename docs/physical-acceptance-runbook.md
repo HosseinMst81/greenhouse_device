@@ -25,7 +25,7 @@ can change when the board is reconnected.
 
 The firmware now includes an AM2301/DHT21 RMT driver. The current local ignored
 profile selects the physical provider, GPIO4, 60-second sampling, verified TLS
-to `10.51.7.113:8883`, Backend liveness at `10.51.7.113:3001`, and leaves the
+to `MCBs-MacBook-Pro.local:8883`, Backend liveness at `MCBs-MacBook-Pro.local:3001`, and leaves the
 GPIO output bench and commissioning-only validation exchange disabled. The
 actual board label mapping and sensor supply/pull-up still need to be confirmed.
 

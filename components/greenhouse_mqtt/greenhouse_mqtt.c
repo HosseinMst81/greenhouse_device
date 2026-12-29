@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 #include "esp_crt_bundle.h"
 #include "esp_event.h"
@@ -11,6 +12,7 @@
 #include "esp_random.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
+#include "greenhouse_wifi.h"
 #include "mqtt_client.h"
 
 #define MQTT_CONNECTED_BIT BIT0
@@ -35,6 +37,8 @@ static size_t s_rx_expected_length;
 static size_t s_rx_received_length;
 static greenhouse_mqtt_event_handler_t s_application_handler;
 static void *s_application_context;
+static char s_broker_ip[16];
+static bool s_broker_uses_mdns;
 
 #if defined(GREENHOUSE_MQTT_CUSTOM_CA_CERT)
 extern const uint8_t broker_ca_pem_start[] asm("_binary_broker_ca_pem_start");
@@ -89,6 +93,24 @@ esp_err_t greenhouse_mqtt_validate_local_config(void)
 #endif
     );
     return ESP_OK;
+}
+
+static esp_err_t refresh_mdns_broker_address(void)
+{
+    static const char suffix[] = ".local";
+    const char *configured_host = CONFIG_GREENHOUSE_MQTT_BROKER_HOST;
+    const size_t host_length = strlen(configured_host);
+    const size_t suffix_length = sizeof(suffix) - 1U;
+    s_broker_uses_mdns = host_length > suffix_length &&
+        strcasecmp(configured_host + host_length - suffix_length, suffix) == 0;
+    if (!s_broker_uses_mdns) return ESP_OK;
+    if (!greenhouse_wifi_is_connected()) {
+        snprintf(s_broker_ip, sizeof(s_broker_ip), "0.0.0.0");
+        ESP_LOGW(TAG, "Wi-Fi is not connected yet; broker mDNS lookup will run on the first reconnect");
+        return ESP_OK;
+    }
+    return greenhouse_wifi_resolve_mdns_host(configured_host, 5000U,
+                                              s_broker_ip, sizeof(s_broker_ip));
 }
 
 static void notify_application(greenhouse_mqtt_event_type_t type,
@@ -229,10 +251,17 @@ esp_err_t greenhouse_mqtt_init(void)
         }
     }
 
+    const esp_err_t resolve_error = refresh_mdns_broker_address();
+    if (resolve_error != ESP_OK) {
+        ESP_LOGE(TAG, "Unable to resolve configured broker host %s: %s",
+                 CONFIG_GREENHOUSE_MQTT_BROKER_HOST, esp_err_to_name(resolve_error));
+        return resolve_error;
+    }
+
     const esp_mqtt_client_config_t config = {
         .broker = {
             .address = {
-                .hostname = CONFIG_GREENHOUSE_MQTT_BROKER_HOST,
+                .hostname = s_broker_uses_mdns ? s_broker_ip : CONFIG_GREENHOUSE_MQTT_BROKER_HOST,
                 .transport =
 #if CONFIG_GREENHOUSE_MQTT_USE_TLS
                     MQTT_TRANSPORT_OVER_SSL,
@@ -249,6 +278,7 @@ esp_err_t greenhouse_mqtt_init(void)
                 .crt_bundle_attach = esp_crt_bundle_attach,
 #endif
                 .skip_cert_common_name_check = false,
+                .common_name = s_broker_uses_mdns ? CONFIG_GREENHOUSE_MQTT_BROKER_HOST : NULL,
 #endif
             },
         },
@@ -364,6 +394,32 @@ esp_err_t greenhouse_mqtt_reconnect_bounded(void)
                  attempt, CONFIG_GREENHOUSE_MQTT_RECONNECT_MAX_ATTEMPTS,
                  (unsigned int)delay_ms);
         vTaskDelay(pdMS_TO_TICKS(delay_ms));
+        if (s_broker_uses_mdns) {
+            char resolved_ip[sizeof(s_broker_ip)];
+            const esp_err_t resolve_error = greenhouse_wifi_resolve_mdns_host(
+                CONFIG_GREENHOUSE_MQTT_BROKER_HOST, 5000U, resolved_ip, sizeof(resolved_ip));
+            if (resolve_error != ESP_OK) {
+                ESP_LOGW(TAG, "Broker mDNS refresh failed on reconnect attempt %d: %s",
+                         attempt, esp_err_to_name(resolve_error));
+                continue;
+            }
+            if (strcmp(resolved_ip, s_broker_ip) != 0) {
+                char broker_uri[64];
+                const int uri_length = snprintf(broker_uri, sizeof(broker_uri),
+                    "mqtts://%s:%d", resolved_ip, CONFIG_GREENHOUSE_MQTT_BROKER_PORT);
+                if (uri_length < 0 || (size_t)uri_length >= sizeof(broker_uri)) {
+                    return ESP_ERR_INVALID_SIZE;
+                }
+                const esp_err_t uri_error = esp_mqtt_client_set_uri(s_client, broker_uri);
+                if (uri_error != ESP_OK) {
+                    ESP_LOGW(TAG, "Updating broker address failed: %s", esp_err_to_name(uri_error));
+                    continue;
+                }
+                snprintf(s_broker_ip, sizeof(s_broker_ip), "%s", resolved_ip);
+                ESP_LOGI(TAG, "Broker address refreshed after network change; TLS identity remains %s",
+                         CONFIG_GREENHOUSE_MQTT_BROKER_HOST);
+            }
+        }
         const esp_err_t reconnect_error = esp_mqtt_client_reconnect(s_client);
         if (reconnect_error == ESP_OK) {
             const esp_err_t wait_error = greenhouse_mqtt_wait_connected(

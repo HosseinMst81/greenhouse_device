@@ -5,9 +5,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "esp_http_client.h"
 #include "esp_log.h"
+#include "greenhouse_wifi.h"
 
 #define GREENHOUSE_HTTP_URL_MAX_LENGTH 256
 #define GREENHOUSE_HTTP_RESPONSE_MAX_LENGTH 4096
@@ -97,7 +99,37 @@ static esp_err_t build_request_url(const char *path, char *url, size_t url_size)
         return ESP_ERR_INVALID_STATE;
     }
 
-    const int url_length = snprintf(url, url_size, "%s%s", base_url, path);
+    const char *scheme_end = strstr(base_url, "://");
+    if (scheme_end == NULL) {
+        ESP_LOGE(TAG, "Backend base URL has no valid scheme");
+        return ESP_ERR_INVALID_STATE;
+    }
+    const char *host_start = scheme_end + 3;
+    const char *authority_end = strpbrk(host_start, ":/");
+    if (authority_end == NULL) authority_end = base_url + base_url_length;
+    const size_t host_length = (size_t)(authority_end - host_start);
+    static const char mdns_suffix[] = ".local";
+    const size_t suffix_length = sizeof(mdns_suffix) - 1U;
+    char resolved_ip[16];
+    const char *resolved_host = NULL;
+    if (host_length > suffix_length && host_length < 254U &&
+        strncasecmp(host_start + host_length - suffix_length, mdns_suffix, suffix_length) == 0) {
+        char hostname[254];
+        memcpy(hostname, host_start, host_length);
+        hostname[host_length] = '\0';
+        const esp_err_t resolve_error = greenhouse_wifi_resolve_mdns_host(
+            hostname, CONFIG_GREENHOUSE_HTTP_TIMEOUT_MS, resolved_ip, sizeof(resolved_ip));
+        if (resolve_error != ESP_OK) {
+            ESP_LOGW(TAG, "Backend mDNS lookup failed for %s: %s", hostname, esp_err_to_name(resolve_error));
+            return resolve_error;
+        }
+        resolved_host = resolved_ip;
+    }
+
+    const int url_length = resolved_host != NULL
+        ? snprintf(url, url_size, "%.*s%s%s%s", (int)(host_start - base_url), base_url,
+                   resolved_host, authority_end, path)
+        : snprintf(url, url_size, "%s%s", base_url, path);
     if (url_length < 0 || (size_t)url_length >= url_size) {
         ESP_LOGE(TAG, "Request URL exceeds the supported length");
         return ESP_ERR_INVALID_SIZE;

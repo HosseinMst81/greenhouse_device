@@ -17,9 +17,11 @@ menu "Greenhouse MQTT Configuration"
 
     config GREENHOUSE_MQTT_BROKER_HOST
         string "MQTT broker hostname or IP address"
-        default "10.51.7.113"
+        default "MCBs-MacBook-Pro.local"
         help
             Hostname or IPv4 address supplied for the target Backend environment.
+            For local development, a .local Bonjour hostname is resolved with mDNS
+            before TLS connection; certificate identity verification remains enabled.
 
     config GREENHOUSE_MQTT_BROKER_PORT
         int "MQTT broker port"

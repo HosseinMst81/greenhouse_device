@@ -12,17 +12,17 @@ verified. `PASS` applies only to the stated verification layer.
 | --- | --- |
 | ESP-IDF build | PASS; physical AM2301 profile, 1,032,640-byte app image, 34% free in the factory partition. |
 | Flash safety | PASS; only app-image sectors were changed, with the last changed sector below `0x110000`. The telemetry partition starts at `0x190000` and was not erased or rewritten. |
-| Broker endpoint and TLS | PASS; EMQX is healthy at `10.51.7.113:8883`; server certificate now contains IP SAN `10.51.7.113`, and the existing Root CA verifies the chain. ESP32 remains configured for TLS certificate verification. |
-| Backend liveness | PASS; `http://10.51.7.113:3001/livez` returns HTTP 200. |
+| Broker endpoint and TLS | PASS; EMQX is healthy at `MCBs-MacBook-Pro.local:8883`; server certificate contains the DNS SAN, and the existing Root CA verifies the chain. ESP32 remains configured for TLS certificate verification. |
+| Backend liveness | PASS; `http://MCBs-MacBook-Pro.local:3001/livez` returns HTTP 200. |
 | Device commissioning | PASS; the validation-only `connectivity_check` reached the Backend Gateway, the Device and credential changed to `ACTIVE`, and the validation session was invalidated before an operational reconnect. |
 | MQTT authorization | PASS; the operational Device received QoS 1 SUBACK for its exact `/ack` topic. The Gateway has QoS 1 subscriptions for `devices/+/validation` and `devices/+/telemetry`. |
 | Startup orchestration | PASS; a code path now waits for background SNTP recovery before attempting a configured one-time commissioning exchange. The final local profile disables that exchange because the Device is already active. HTTP liveness no longer depends on SNTP completion. |
 | AM2301 target-board acquisition | BLOCKED; GPIO4 reads high while idle, but each hardware request produces one zero-duration RMT symbol and no valid sensor frame. No physical measurement was admitted or sent. D4-to-GPIO mapping and sensor power/ground/pull-up remain unverified. |
-| Backend adapter runtime | PASS for this session; the local MQTT Adapter was restarted with a process-only `MQTT_BROKER_URL` override to the permanent broker IP. Backend source and `.env` were not modified; the checked-in local `.env` still needs an authorized persistent configuration update before a future adapter restart. |
+| Backend adapter runtime | PASS for this session; the local MQTT Adapter uses `mqtt://127.0.0.1:1883` for the host-side EMQX listener. The ignored local `backend/.env` selects this loopback endpoint, while the ESP32 independently uses the verified TLS listener on port `8883`. |
 
 The final local firmware profile uses physical AM2301 acquisition on the
-provisional GPIO4 mapping, 60-second sampling, TLS to `10.51.7.113:8883`, HTTP
-liveness at `10.51.7.113:3001`, no synthetic readings, no GPIO output bench test,
+provisional GPIO4 mapping, 60-second sampling, TLS to `MCBs-MacBook-Pro.local:8883`, HTTP
+liveness at `MCBs-MacBook-Pro.local:3001`, no synthetic readings, no GPIO output bench test,
 and no commissioning-only validation. The previously existing telemetry
 journal recovered with 63 completed records and zero pending records.
 
