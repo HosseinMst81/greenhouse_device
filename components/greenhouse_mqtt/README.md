@@ -15,6 +15,9 @@ Run `idf.py menuconfig` and open **Greenhouse MQTT Configuration**. Set:
   local credential setting is never reused accidentally.
 - **MQTT broker hostname or IP address** and **MQTT broker port**: endpoint for
   the target Backend environment.
+- For local development, use the Mac's Bonjour name ending in `.local`. The
+  firmware resolves it with mDNS before connecting and refreshes the address on
+  reconnect; it does not persist the DHCP address in firmware settings.
 - **Require TLS with broker certificate verification**: leave enabled when
   the broker uses TLS. This deployment embeds its dedicated private Root CA;
   certificate-chain verification is never bypassed.
@@ -38,9 +41,12 @@ deployment before release.
 
 The server certificate must be valid for the exact value configured as
 **MQTT broker hostname or IP address**. For an IP endpoint, issue a certificate
-with an `iPAddress` SAN for that address; a Common Name such as `Server` is not
-a substitute. Do not set MQTT `skip_cert_common_name_check` or ESP-TLS
-`skip_common_name` to true to work around a certificate mismatch.
+with an `iPAddress` SAN; for a `.local` endpoint, issue a certificate with a DNS
+SAN for that hostname. The MQTT transport resolves the name to an IP address but
+passes the configured hostname separately for certificate identity checking.
+A Common Name such as `Server` is not a substitute. Do not set MQTT
+`skip_cert_common_name_check` or ESP-TLS `skip_common_name` to true to work around
+a certificate mismatch.
 
 The Device ID and API key are passed as MQTT client ID/username and raw password,
 respectively. The component never logs those values. Missing identity or broker

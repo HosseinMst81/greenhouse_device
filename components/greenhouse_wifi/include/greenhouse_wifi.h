@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stddef.h>
 
 #include "esp_err.h"
 
@@ -29,3 +30,9 @@ bool greenhouse_wifi_is_connected(void);
 
 /** Wait for IP acquisition; UINT32_MAX waits indefinitely. */
 esp_err_t greenhouse_wifi_wait_for_connection(uint32_t timeout_ms);
+
+/** Resolve a Bonjour hostname ending in .local to its current IPv4 address. */
+esp_err_t greenhouse_wifi_resolve_mdns_host(const char *hostname,
+                                             uint32_t timeout_ms,
+                                             char *ipv4_address,
+                                             size_t address_size);

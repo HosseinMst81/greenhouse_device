@@ -1,11 +1,15 @@
 #include "greenhouse_wifi.h"
 
 #include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+#include <strings.h>
 
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
+#include "mdns.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
 #include "freertos/semphr.h"
@@ -21,6 +25,7 @@ static EventGroupHandle_t s_wifi_events;
 static SemaphoreHandle_t s_operation_mutex;
 static bool s_initialized;
 static bool s_started;
+static bool s_mdns_initialized;
 
 static esp_err_t initialize_nvs(void)
 {
@@ -395,5 +400,57 @@ esp_err_t greenhouse_wifi_wait_for_connection(uint32_t timeout_ms)
         ESP_LOGW(TAG, "Timed out waiting for a station IP address");
         return ESP_ERR_TIMEOUT;
     }
+    return ESP_OK;
+}
+
+esp_err_t greenhouse_wifi_resolve_mdns_host(const char *hostname,
+                                             uint32_t timeout_ms,
+                                             char *ipv4_address,
+                                             size_t address_size)
+{
+    static const char suffix[] = ".local";
+    if (hostname == NULL || ipv4_address == NULL || address_size < 16U || timeout_ms == 0U) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!greenhouse_wifi_is_connected()) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    const size_t hostname_length = strlen(hostname);
+    const size_t suffix_length = sizeof(suffix) - 1U;
+    if (hostname_length <= suffix_length ||
+        strcasecmp(hostname + hostname_length - suffix_length, suffix) != 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    if (!s_mdns_initialized) {
+        const esp_err_t init_error = mdns_init();
+        if (init_error != ESP_OK && init_error != ESP_ERR_INVALID_STATE) {
+            ESP_LOGE(TAG, "mDNS initialization failed: %s", esp_err_to_name(init_error));
+            return init_error;
+        }
+        s_mdns_initialized = true;
+    }
+
+    char short_hostname[64];
+    const size_t short_length = hostname_length - suffix_length;
+    if (short_length == 0U || short_length >= sizeof(short_hostname)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    memcpy(short_hostname, hostname, short_length);
+    short_hostname[short_length] = '\0';
+
+    esp_ip4_addr_t resolved_address = {0};
+    const esp_err_t query_error = mdns_query_a(short_hostname, timeout_ms, &resolved_address);
+    if (query_error != ESP_OK) {
+        ESP_LOGW(TAG, "mDNS lookup failed for %s: %s", hostname, esp_err_to_name(query_error));
+        return query_error;
+    }
+
+    const int written = snprintf(ipv4_address, address_size, IPSTR, IP2STR(&resolved_address));
+    if (written < 0 || (size_t)written >= address_size) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    ESP_LOGI(TAG, "Resolved local host %s to %s", hostname, ipv4_address);
     return ESP_OK;
 }

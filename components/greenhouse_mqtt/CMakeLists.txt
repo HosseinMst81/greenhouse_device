@@ -9,7 +9,7 @@ idf_component_register(
         "greenhouse_mqtt.c"
         "greenhouse_mqtt_backoff.c"
     INCLUDE_DIRS "include"
-    REQUIRES mqtt esp_event esp_netif mbedtls freertos
+    REQUIRES mqtt esp_event esp_netif mbedtls freertos greenhouse_wifi mdns
     ${mqtt_embed_files}
 )
 

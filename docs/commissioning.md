@@ -41,7 +41,7 @@ Run `idf.py menuconfig` and configure:
 | Greenhouse MQTT | Reconnect attempts and delay | Defaults are 5 attempts, 1 second base and 16 second maximum. |
 | Greenhouse MQTT | Run commissioning validation | Disabled by default; enable only while installing a validation-only credential. Already active operational Device credentials must skip this exchange. |
 | Greenhouse Time | SNTP server / timeout | Defaults are `pool.ntp.org` / 30 seconds. |
-| Greenhouse HTTP | Backend base URL | Used only for `GET /livez`; current development endpoint is `http://10.51.7.113:3001`. |
+| Greenhouse HTTP | Backend base URL | Used only for `GET /livez`; local development uses `http://MCBs-MacBook-Pro.local:3001`, resolved through mDNS. |
 | Greenhouse Telemetry | ACK timeout | Default 60 seconds. |
 | Greenhouse Telemetry | Retry base / maximum | Defaults are 5 / 60 seconds. |
 | Greenhouse Telemetry | Queue high-water threshold | Default 240 records (300-record slot capacity). |
