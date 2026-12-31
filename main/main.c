@@ -12,6 +12,7 @@
 #include "greenhouse_validation.h"
 #include "greenhouse_gpio_output.h"
 #include "greenhouse_relay.h"
+#include "greenhouse_relay_command.h"
 
 static const char *TAG = "GREENHOUSE_MAIN";
 
@@ -92,6 +93,7 @@ void app_main(void)
     }
 
     ESP_ERROR_CHECK(greenhouse_mqtt_init());
+    ESP_ERROR_CHECK(greenhouse_relay_command_start());
     ESP_ERROR_CHECK(greenhouse_mqtt_start());
     const esp_err_t connection_error = greenhouse_mqtt_wait_connected(
         CONFIG_GREENHOUSE_MQTT_CONNECT_TIMEOUT_MS);

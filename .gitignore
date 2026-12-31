@@ -85,3 +85,6 @@ Desktop.ini
 # Local ESP-IDF review build output
 /build-ds18b20-review/
 /build-recovery-debug/
+/build-relay-command/
+/build-relay-command-enabled/
+components/greenhouse_http/certs/backend_ca.pem

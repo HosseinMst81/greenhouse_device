@@ -1,5 +1,15 @@
 menu "Greenhouse HTTP Configuration"
 
+    config GREENHOUSE_HTTP_VERIFY_TLS
+        bool "Verify HTTPS backend certificates"
+        default y
+        select MBEDTLS_CERTIFICATE_BUNDLE
+        help
+            Verify HTTPS backend certificates against the ESP certificate bundle
+            or the optional local Backend CA embedded from certs/backend_ca.pem.
+            Authenticated HTTP POST requests are refused when HTTPS verification
+            is unavailable.
+
     config GREENHOUSE_HTTP_BASE_URL
         string "Backend base URL"
         default "http://MCBs-MacBook-Pro.local:3001"

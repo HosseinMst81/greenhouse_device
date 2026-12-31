@@ -12,6 +12,7 @@
 #include "esp_random.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
+#include "freertos/semphr.h"
 #include "greenhouse_wifi.h"
 #include "mqtt_client.h"
 
@@ -21,6 +22,7 @@
 #define MQTT_SUBSCRIBED_BIT BIT3
 #define MQTT_RX_TOPIC_MAX 128
 #define MQTT_RX_PAYLOAD_MAX 8192
+#define MQTT_APPLICATION_HANDLER_COUNT 4
 
 static const char *TAG = "GREENHOUSE_MQTT";
 static esp_mqtt_client_handle_t s_client;
@@ -35,8 +37,15 @@ static char s_rx_topic[MQTT_RX_TOPIC_MAX];
 static char s_rx_payload[MQTT_RX_PAYLOAD_MAX + 1];
 static size_t s_rx_expected_length;
 static size_t s_rx_received_length;
-static greenhouse_mqtt_event_handler_t s_application_handler;
-static void *s_application_context;
+typedef struct {
+    greenhouse_mqtt_event_handler_t handler;
+    void *context;
+} mqtt_application_handler_t;
+static mqtt_application_handler_t s_application_handlers[MQTT_APPLICATION_HANDLER_COUNT];
+static size_t s_application_handler_count;
+static portMUX_TYPE s_application_handler_mux = portMUX_INITIALIZER_UNLOCKED;
+static SemaphoreHandle_t s_subscribe_mutex;
+static SemaphoreHandle_t s_publish_mutex;
 static char s_broker_ip[16];
 static bool s_broker_uses_mdns;
 
@@ -116,16 +125,23 @@ static esp_err_t refresh_mdns_broker_address(void)
 static void notify_application(greenhouse_mqtt_event_type_t type,
                                const char *topic, const char *payload, size_t payload_length)
 {
-    if (s_application_handler == NULL) {
-        return;
-    }
+    mqtt_application_handler_t handlers[MQTT_APPLICATION_HANDLER_COUNT];
+    size_t handler_count;
+    portENTER_CRITICAL(&s_application_handler_mux);
+    handler_count = s_application_handler_count;
+    memcpy(handlers, s_application_handlers, handler_count * sizeof(handlers[0]));
+    portEXIT_CRITICAL(&s_application_handler_mux);
     const greenhouse_mqtt_event_t event = {
         .type = type,
         .topic = topic,
         .payload = payload,
         .payload_length = payload_length,
     };
-    s_application_handler(&event, s_application_context);
+    for (size_t index = 0; index < handler_count; ++index) {
+        if (handlers[index].handler != NULL) {
+            handlers[index].handler(&event, handlers[index].context);
+        }
+    }
 }
 
 static void mqtt_event_handler(void *handler_args, esp_event_base_t base,
@@ -250,6 +266,9 @@ esp_err_t greenhouse_mqtt_init(void)
             return ESP_ERR_NO_MEM;
         }
     }
+    if (s_subscribe_mutex == NULL) s_subscribe_mutex = xSemaphoreCreateMutex();
+    if (s_publish_mutex == NULL) s_publish_mutex = xSemaphoreCreateMutex();
+    if (s_subscribe_mutex == NULL || s_publish_mutex == NULL) return ESP_ERR_NO_MEM;
 
     const esp_err_t resolve_error = refresh_mdns_broker_address();
     if (resolve_error != ESP_OK) {
@@ -443,15 +462,17 @@ esp_err_t greenhouse_mqtt_reconnect_bounded(void)
 
 esp_err_t greenhouse_mqtt_subscribe(const char *topic, int qos, uint32_t timeout_ms)
 {
-    if (s_client == NULL || !s_connected || topic == NULL || qos < 0 || qos > 2) {
+    if (s_client == NULL || !s_connected || topic == NULL || qos < 0 || qos > 2 || s_subscribe_mutex == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
+    if (xSemaphoreTake(s_subscribe_mutex, pdMS_TO_TICKS(timeout_ms)) != pdTRUE) return ESP_ERR_TIMEOUT;
     xEventGroupClearBits(s_events, MQTT_SUBSCRIBED_BIT);
     s_last_suback_id = -1;
     s_last_suback_code = -1;
     const int message_id = esp_mqtt_client_subscribe(s_client, topic, qos);
     if (message_id < 0) {
         ESP_LOGE(TAG, "MQTT subscribe request failed for %s", topic);
+        xSemaphoreGive(s_subscribe_mutex);
         return ESP_FAIL;
     }
     ESP_LOGI(TAG, "MQTT subscribe attempt: topic=%s qos=%d message_id=%d",
@@ -462,17 +483,21 @@ esp_err_t greenhouse_mqtt_subscribe(const char *topic, int qos, uint32_t timeout
     if ((bits & MQTT_SUBSCRIBED_BIT) == 0 || s_last_suback_id != message_id) {
         if (!s_connected) {
             ESP_LOGE(TAG, "MQTT disconnected before SUBACK for %s (message id=%d)", topic, message_id);
+            xSemaphoreGive(s_subscribe_mutex);
             return ESP_ERR_INVALID_STATE;
         }
         ESP_LOGE(TAG, "MQTT SUBACK timed out for %s", topic);
+        xSemaphoreGive(s_subscribe_mutex);
         return ESP_ERR_TIMEOUT;
     }
     if (s_last_suback_code != qos) {
         ESP_LOGE(TAG, "Broker did not grant requested qos=%d for %s (granted=%d)",
                  qos, topic, s_last_suback_code);
+        xSemaphoreGive(s_subscribe_mutex);
         return ESP_ERR_NOT_ALLOWED;
     }
     ESP_LOGI(TAG, "Subscribed to %s at qos=%d", topic, s_last_suback_code);
+    xSemaphoreGive(s_subscribe_mutex);
     return ESP_OK;
 }
 
@@ -481,9 +506,10 @@ esp_err_t greenhouse_mqtt_publish(const char *topic, const char *payload,
 {
     if (s_client == NULL || !s_connected || topic == NULL || payload == NULL ||
         payload_length == 0 || payload_length > 16384 || qos < 0 || qos > 2 ||
-        message_id == NULL || payload_length > INT32_MAX) {
+        message_id == NULL || payload_length > INT32_MAX || s_publish_mutex == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
+    if (xSemaphoreTake(s_publish_mutex, pdMS_TO_TICKS(CONFIG_GREENHOUSE_MQTT_CONNECT_TIMEOUT_MS)) != pdTRUE) return ESP_ERR_TIMEOUT;
     xEventGroupClearBits(s_events, MQTT_PUBLISHED_BIT);
     s_last_puback_id = -1;
     ESP_LOGI(TAG, "MQTT publish attempt: topic=%s qos=%d bytes=%u",
@@ -492,6 +518,7 @@ esp_err_t greenhouse_mqtt_publish(const char *topic, const char *payload,
                                             (int)payload_length, qos, 0);
     if (id < 0) {
         ESP_LOGE(TAG, "MQTT publish request failed for %s", topic);
+        xSemaphoreGive(s_publish_mutex);
         return ESP_FAIL;
     }
     *message_id = id;
@@ -506,6 +533,7 @@ esp_err_t greenhouse_mqtt_wait_published(int message_id, uint32_t timeout_ms)
         return ESP_ERR_INVALID_ARG;
     }
     if (s_last_puback_id == message_id) {
+        xSemaphoreGive(s_publish_mutex);
         return ESP_OK;
     }
     const EventBits_t bits = xEventGroupWaitBits(s_events, MQTT_PUBLISHED_BIT,
@@ -514,22 +542,34 @@ esp_err_t greenhouse_mqtt_wait_published(int message_id, uint32_t timeout_ms)
     if ((bits & MQTT_PUBLISHED_BIT) == 0 || s_last_puback_id != message_id) {
         if (!s_connected) {
             ESP_LOGE(TAG, "MQTT disconnected before PUBACK for message id=%d", message_id);
+            xSemaphoreGive(s_publish_mutex);
             return ESP_ERR_INVALID_STATE;
         }
         ESP_LOGE(TAG, "MQTT PUBACK timed out for message id=%d", message_id);
+        xSemaphoreGive(s_publish_mutex);
         return ESP_ERR_TIMEOUT;
     }
+    xSemaphoreGive(s_publish_mutex);
     return ESP_OK;
 }
 
 esp_err_t greenhouse_mqtt_register_event_handler(greenhouse_mqtt_event_handler_t handler,
                                                   void *context)
 {
-    if (handler == NULL || s_application_handler != NULL) {
-        return ESP_ERR_INVALID_STATE;
+    if (handler == NULL) return ESP_ERR_INVALID_ARG;
+    portENTER_CRITICAL(&s_application_handler_mux);
+    if (s_application_handler_count >= MQTT_APPLICATION_HANDLER_COUNT) {
+        portEXIT_CRITICAL(&s_application_handler_mux);
+        return ESP_ERR_NO_MEM;
     }
-    s_application_handler = handler;
-    s_application_context = context;
+    for (size_t index = 0; index < s_application_handler_count; ++index) {
+        if (s_application_handlers[index].handler == handler && s_application_handlers[index].context == context) {
+            portEXIT_CRITICAL(&s_application_handler_mux);
+            return ESP_ERR_INVALID_STATE;
+        }
+    }
+    s_application_handlers[s_application_handler_count++] = (mqtt_application_handler_t){ handler, context };
+    portEXIT_CRITICAL(&s_application_handler_mux);
     return ESP_OK;
 }
 
@@ -552,8 +592,10 @@ esp_err_t greenhouse_mqtt_stop(void)
         vEventGroupDelete(s_events);
         s_events = NULL;
     }
-    s_application_handler = NULL;
-    s_application_context = NULL;
+    portENTER_CRITICAL(&s_application_handler_mux);
+    memset(s_application_handlers, 0, sizeof(s_application_handlers));
+    s_application_handler_count = 0;
+    portEXIT_CRITICAL(&s_application_handler_mux);
     ESP_LOGI(TAG, "MQTT client stopped and released");
     return result;
 }
