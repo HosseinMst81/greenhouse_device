@@ -8,12 +8,17 @@
 #include <strings.h>
 
 #include "esp_http_client.h"
+#include "esp_crt_bundle.h"
 #include "esp_log.h"
 #include "greenhouse_wifi.h"
 
 #define GREENHOUSE_HTTP_URL_MAX_LENGTH 256
 #define GREENHOUSE_HTTP_RESPONSE_MAX_LENGTH 4096
 #define GREENHOUSE_HTTP_CLIENT_BUFFER_SIZE 1024
+
+#if defined(GREENHOUSE_HTTP_CUSTOM_CA_CERT)
+extern const uint8_t backend_ca_pem_start[] asm("_binary_backend_ca_pem_start");
+#endif
 
 static const char *TAG = "GREENHOUSE_HTTP";
 
@@ -85,7 +90,8 @@ static bool is_valid_header(const char *name, const char *value)
     return true;
 }
 
-static esp_err_t build_request_url(const char *path, char *url, size_t url_size)
+static esp_err_t build_request_url(const char *path, char *url, size_t url_size,
+                                  char *tls_common_name, size_t tls_common_name_size)
 {
     if (!is_valid_path(path)) {
         ESP_LOGE(TAG, "Invalid request path");
@@ -108,6 +114,14 @@ static esp_err_t build_request_url(const char *path, char *url, size_t url_size)
     const char *authority_end = strpbrk(host_start, ":/");
     if (authority_end == NULL) authority_end = base_url + base_url_length;
     const size_t host_length = (size_t)(authority_end - host_start);
+    const bool host_is_ip_literal =
+        strspn(host_start, "0123456789.") == host_length ||
+        memchr(host_start, ':', host_length) != NULL;
+    if (!host_is_ip_literal && tls_common_name != NULL && tls_common_name_size > 0) {
+        if (host_length == 0 || host_length >= tls_common_name_size) return ESP_ERR_INVALID_SIZE;
+        memcpy(tls_common_name, host_start, host_length);
+        tls_common_name[host_length] = '\0';
+    }
     static const char mdns_suffix[] = ".local";
     const size_t suffix_length = sizeof(mdns_suffix) - 1U;
     char resolved_ip[16];
@@ -147,7 +161,8 @@ static esp_err_t perform_request(esp_http_client_method_t method,
                                  size_t response_body_size)
 {
     char url[GREENHOUSE_HTTP_URL_MAX_LENGTH];
-    esp_err_t error = build_request_url(path, url, sizeof(url));
+    char tls_common_name[254] = {0};
+    esp_err_t error = build_request_url(path, url, sizeof(url), tls_common_name, sizeof(tls_common_name));
     if (error != ESP_OK) {
         return error;
     }
@@ -158,6 +173,16 @@ static esp_err_t perform_request(esp_http_client_method_t method,
         ESP_LOGE(TAG, "Invalid HTTP POST arguments");
         return ESP_ERR_INVALID_ARG;
     }
+    if (method == HTTP_METHOD_POST && strncasecmp(url, "https://", 8) != 0) {
+        ESP_LOGE(TAG, "Authenticated HTTP POST requires an HTTPS backend URL");
+        return ESP_ERR_INVALID_STATE;
+    }
+#if !CONFIG_GREENHOUSE_HTTP_VERIFY_TLS
+    if (method == HTTP_METHOD_POST) {
+        ESP_LOGE(TAG, "Authenticated HTTP POST is disabled because HTTPS certificate verification is disabled");
+        return ESP_ERR_INVALID_STATE;
+    }
+#endif
 
     greenhouse_http_response_t response = {0};
     response.body = calloc(GREENHOUSE_HTTP_RESPONSE_MAX_LENGTH + 1, sizeof(char));
@@ -172,6 +197,15 @@ static esp_err_t perform_request(esp_http_client_method_t method,
         .user_data = &response,
         .timeout_ms = CONFIG_GREENHOUSE_HTTP_TIMEOUT_MS,
         .buffer_size = GREENHOUSE_HTTP_CLIENT_BUFFER_SIZE,
+#if CONFIG_GREENHOUSE_HTTP_VERIFY_TLS && defined(GREENHOUSE_HTTP_CUSTOM_CA_CERT)
+        .cert_pem = (const char *)backend_ca_pem_start,
+#elif CONFIG_GREENHOUSE_HTTP_VERIFY_TLS
+        .crt_bundle_attach = esp_crt_bundle_attach,
+#endif
+#if CONFIG_GREENHOUSE_HTTP_VERIFY_TLS
+        .common_name = tls_common_name[0] != '\0' ? tls_common_name : NULL,
+        .skip_cert_common_name_check = false,
+#endif
     };
 
     ESP_LOGI(TAG, "Sending %s request", method == HTTP_METHOD_GET ? "GET" : "POST");

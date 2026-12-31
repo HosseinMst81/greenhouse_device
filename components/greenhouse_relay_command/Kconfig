@@ -1,0 +1,13 @@
+menu "Greenhouse Remote Relay Commands"
+
+    config GREENHOUSE_RELAY_REMOTE_COMMANDS_ENABLE
+        bool "Enable authenticated MQTT Relay Channel 1 commands"
+        default n
+        depends on GREENHOUSE_RELAY_GPIO_ENABLE
+        help
+            Enables protocol-v1 remote ON/OFF commands on the device-scoped
+            MQTT topic. Keep disabled unless the Device is commissioned and
+            the Development Backend command gates and hardware acceptance are
+            explicitly configured. Only Channel 1 / GPIO16 is supported.
+
+endmenu

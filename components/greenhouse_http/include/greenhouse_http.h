@@ -14,7 +14,8 @@
 esp_err_t greenhouse_http_get(const char *path);
 
 /**
- * Send a JSON POST request with one caller-supplied HTTP header.
+ * Send a JSON POST request with one caller-supplied HTTP header over HTTPS
+ * with certificate verification enabled. Plain HTTP POST requests are refused.
  *
  * The HTTP layer does not interpret the response status: on a completed
  * exchange it returns ESP_OK and copies the status and response body to the
